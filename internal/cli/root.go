@@ -39,6 +39,24 @@ func (g *globals) load() (config.Config, error) {
 	return cfg, nil
 }
 
+// saveHost writes a corrected user@host to the config file, unless the host
+// came from --host or CLUSTER_HOST.
+func (g *globals) saveHost(host string) {
+	if g.host != "" || os.Getenv("CLUSTER_HOST") != "" {
+		return
+	}
+	cfg, err := config.Load(g.configPath)
+	if err == nil {
+		cfg.Host = host
+		err = cfg.Save()
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not save the username: %v\n", err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Saved host %s in %s.\n", host, config.ShortPath(cfg.Path))
+}
+
 // env loads config and builds the lifecycle environment; it requires a host.
 func (g *globals) env() (*lifecycle.Env, error) {
 	cfg, err := g.load()
@@ -54,6 +72,7 @@ func (g *globals) env() (*lifecycle.Env, error) {
 	r := remote.New(cfg.Host)
 	r.DryRun = g.dryRun
 	e := lifecycle.New(cfg, r)
+	r.HostChanged = func(h string) { e.Cfg.Host = h; g.saveHost(h) }
 	if g.dryRun {
 		// Keep dry runs from touching the real session list.
 		dir, err := os.MkdirTemp("", "cluster-dry-run-")
@@ -204,6 +223,7 @@ func runTUI(g *globals) error {
 	var r *remote.Client
 	if cfg.Host != "" {
 		r = remote.New(cfg.Host)
+		r.HostChanged = func(h string) { cfg.Host = h; g.saveHost(h) }
 		// Log in before the dashboard takes over the terminal, so password or
 		// 2FA prompts work; the dashboard's queries then reuse the connection.
 		if err := r.EnsureMaster(); err != nil {

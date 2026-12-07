@@ -57,6 +57,7 @@ detects (with --host if no host is configured yet).`,
 			}
 
 			r := remote.New(cfg.Host)
+			r.HostChanged = func(h string) { cfg.Host = h } // saved with the rest below
 			fmt.Printf("Connecting to %s...\n", cfg.Host)
 			if err := r.EnsureMaster(); err != nil {
 				return err

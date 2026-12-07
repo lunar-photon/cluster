@@ -6,6 +6,7 @@
 package remote
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -56,6 +57,9 @@ type Client struct {
 	DryRun bool
 	// Log receives dry-run output and command traces.
 	Log io.Writer
+	// HostChanged, if set, is called with the new user@host after the user
+	// corrected the username and key login works, so the caller can save it.
+	HostChanged func(host string)
 }
 
 // New returns a client with a control socket under $XDG_RUNTIME_DIR (or the
@@ -127,20 +131,61 @@ func (c *Client) MasterAlive() bool {
 	return cmd.Run() == nil
 }
 
-// EnsureMaster opens the shared connection in the foreground if needed, so
-// that any password or 2FA prompt reaches the user's terminal. Later
-// non-interactive calls (BatchMode) then ride on it.
+// EnsureMaster opens the shared connection if needed. It tries key login
+// first; if the server refuses the key and there is a terminal, it asks for
+// the username and installs a key (setupKey), so the password is asked once
+// and never again. Otherwise ssh prompts as usual (password, 2FA, new host
+// key) on the user's terminal. Later non-interactive calls (BatchMode) then
+// ride on the connection.
 func (c *Client) EnsureMaster() error {
+	var in *bufio.Reader // nil: no terminal to ask on
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		in = bufio.NewReader(os.Stdin)
+	}
+	return c.ensureMaster(in)
+}
+
+func (c *Client) ensureMaster(in *bufio.Reader) error {
 	if c.ControlPath == "" || c.MasterAlive() {
 		return nil
+	}
+	orig := c.Host
+	msg, err := c.openKeyMaster()
+	switch {
+	case err == nil:
+		return nil
+	case unreachable(msg):
+		return fmt.Errorf("%w: could not reach %s: %s", ErrConnection, c.Host, msg)
+	case keyRefused(msg) && in != nil:
+		err := c.setupKey(in)
+		if err == nil {
+			c.hostSettled(orig)
+			return nil
+		}
+		if errors.Is(err, ErrCancelled) {
+			c.Host = orig
+			return err
+		}
+		// Keep a corrected username for the password login below.
+		fmt.Fprintf(os.Stderr, "%v\nLogging in with the password instead.\n", err)
 	}
 	args := c.sshArgs([]string{"-o", "ControlMaster=yes", "-f", "-N"}, "")
 	cmd := exec.Command(c.SSH, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w: could not connect to %s: %v", ErrConnection, c.Host, err)
+		failed := c.Host
+		c.Host = orig
+		return fmt.Errorf("%w: could not connect to %s: %v", ErrConnection, failed, err)
 	}
+	c.hostSettled(orig)
 	return nil
+}
+
+// hostSettled reports a username correction once login works with it.
+func (c *Client) hostSettled(orig string) {
+	if c.Host != orig && c.HostChanged != nil {
+		c.HostChanged(c.Host)
+	}
 }
 
 // Output runs remoteCmd (a shell command line) and returns its stdout.
