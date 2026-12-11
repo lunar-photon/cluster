@@ -10,6 +10,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 // ErrCancelled is returned when the user pressed Ctrl+C during key setup.
@@ -47,9 +49,26 @@ func unreachable(msg string) bool {
 	return false
 }
 
+// ChangeUser asks for the username (Enter keeps the current one) and logs in
+// as that user, installing the key first if needed (setupKey). On success
+// HostChanged saves the new user@host.
+func (c *Client) ChangeUser() error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return fmt.Errorf("changing the username needs a terminal to ask in")
+	}
+	orig := c.Host
+	if err := c.setupKey(bufio.NewReader(os.Stdin)); err != nil {
+		c.Host = orig
+		return err
+	}
+	c.hostSettled(orig)
+	return nil
+}
+
 // setupKey asks for the username, then installs ~/.ssh/id_ed25519.pub with
 // ssh-copy-id (which asks for the password once), repeating until the key is
-// installed. A wrong username or password asks again; Ctrl+C quits. It
+// installed. A user whose key already works needs no password. A wrong
+// username or password asks again; Ctrl+C quits. It
 // leaves c.Host at the username tried last.
 func (c *Client) setupKey(in *bufio.Reader) error {
 	// Some callers trap Ctrl+C (e.g. Reconnect), so watch for it here.
@@ -74,7 +93,6 @@ func (c *Client) setupKey(in *bufio.Reader) error {
 	if !ok {
 		hostname = c.Host
 	}
-	fmt.Fprintf(os.Stderr, "%s does not accept your SSH key yet. Setting up password-free login.\n", c.Host)
 	for {
 		user := c.sshUser()
 		fmt.Fprintf(os.Stderr, "Username on %s [%s]: ", hostname, user)
@@ -86,6 +104,12 @@ func (c *Client) setupKey(in *bufio.Reader) error {
 			user = u
 		}
 		c.Host = user + "@" + hostname
+		if c.MasterAlive() {
+			return nil
+		}
+		if _, err := c.openKeyMaster(); err == nil {
+			return nil // key already installed for this user: no password needed
+		}
 		fmt.Fprintf(os.Stderr, "Enter the password for %s once; your key is installed so later logins need none.\n", c.Host)
 		cp := exec.Command("ssh-copy-id", "-i", key+".pub", "-o", "ConnectTimeout=10", c.Host)
 		cp.Stdin, cp.Stdout, cp.Stderr = os.Stdin, os.Stdout, os.Stderr

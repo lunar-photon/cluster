@@ -157,6 +157,7 @@ func (c *Client) ensureMaster(in *bufio.Reader) error {
 	case unreachable(msg):
 		return fmt.Errorf("%w: could not reach %s: %s", ErrConnection, c.Host, msg)
 	case keyRefused(msg) && in != nil:
+		fmt.Fprintf(os.Stderr, "%s does not accept your SSH key yet. Setting up password-free login.\n", c.Host)
 		err := c.setupKey(in)
 		if err == nil {
 			c.hostSettled(orig)

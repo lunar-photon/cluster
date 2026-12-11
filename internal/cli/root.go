@@ -201,6 +201,22 @@ Run with no arguments in a terminal to open the dashboard.`,
 			},
 		},
 		&cobra.Command{
+			Use:   "login",
+			Short: "Change the cluster username (asks the password once if your SSH key isn't installed for it)",
+			Args:  cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				e, err := g.env()
+				if err != nil {
+					return err
+				}
+				if err := e.R.ChangeUser(); err != nil {
+					return err
+				}
+				fmt.Printf("Logged in as %s.\n", e.R.Host)
+				return nil
+			},
+		},
+		&cobra.Command{
 			Use:     "tui",
 			Aliases: []string{"ui", "dashboard"},
 			Short:   "Open the interactive dashboard",

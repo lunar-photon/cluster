@@ -27,7 +27,8 @@ case "$*" in
      echo "x@h: Permission denied (publickey,password)." >&2; exit 255 ;;
   *-N*) exit 255 ;; # password login fails too
 esac`)
-	stub("ssh-copy-id", `case "$*" in *good@h*) touch $D/installed ;; *) exit 1 ;; esac`)
+	stub("ssh-copy-id", `echo "copy-id $*" >> $D/calls
+case "$*" in *good@h*) touch $D/installed ;; *) exit 1 ;; esac`)
 	stub("ssh-keygen", `touch "$7" "$7.pub"`)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	c = New("h")
@@ -70,5 +71,17 @@ func TestEnsureMasterUnreachableAsksNothing(t *testing.T) {
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	if n := strings.Count(string(calls), "BatchMode"); n != 1 {
 		t.Errorf("%d login attempts, want 1 (no password fallback when unreachable)", n)
+	}
+}
+
+func TestKnownUserNeedsNoPassword(t *testing.T) {
+	dir, c := fakeTools(t)
+	os.WriteFile(filepath.Join(dir, "installed"), nil, 0o644) // key already on the cluster
+	if err := c.setupKey(bufio.NewReader(strings.NewReader("good\n"))); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if c.Host != "good@h" || strings.Contains(string(calls), "copy-id") {
+		t.Errorf("host %q, calls:\n%s\nwant good@h without ssh-copy-id", c.Host, calls)
 	}
 }

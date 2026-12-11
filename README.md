@@ -148,7 +148,7 @@ A job still ends at its time limit (`time` in the config, or `-t`), whatever is 
 
 All ssh, rsync and sshfs calls share one OpenSSH connection (`ControlMaster`). A password or 2FA prompt appears once, and later commands reuse the login for 10 minutes after their last use. The Jupyter tunnel uses its own connection, so on password-only clusters it asks again.
 
-If the cluster refuses your SSH key, `cluster` asks for your username and your password once, then installs `~/.ssh/id_ed25519.pub` with `ssh-copy-id` (creating the key if needed). Later logins need no password. A wrong username or password asks again; once the login works, a corrected username is saved in the config as `user@host`. The password is never stored.
+If the cluster refuses your SSH key, `cluster` asks for your username and your password once, then installs `~/.ssh/id_ed25519.pub` with `ssh-copy-id` (creating the key if needed). Later logins need no password. A wrong username or password asks again; once the login works, a corrected username is saved in the config as `user@host`. The password is never stored. To change the username later, run `cluster login`.
 
 ## Configuration
 
