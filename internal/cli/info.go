@@ -221,7 +221,11 @@ func nonNil(s []string) []string {
 }
 
 func printInfo(w io.Writer, cfg config.Config, info *slurm.Info) {
-	fmt.Fprintf(w, "%s@%s · %s\n", info.User, cfg.Host, info.AccountText())
+	host := cfg.Host
+	if !strings.Contains(host, "@") {
+		host = info.User + "@" + host
+	}
+	fmt.Fprintf(w, "%s · %s\n", host, info.AccountText())
 	for _, line := range info.UsageText() {
 		fmt.Fprintf(w, "  %s\n", line)
 	}
