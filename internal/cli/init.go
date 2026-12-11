@@ -130,6 +130,9 @@ detects (with --host if no host is configured yet).`,
 			if err := setupJupyter(env, facts, false, false, nil); err != nil {
 				return err
 			}
+			if term.IsTerminal(int(os.Stdin.Fd())) { // without a terminal nothing was offered
+				markSetUp(r.Host)
+			}
 			fmt.Println("\nReady. Try `cluster terminal`, or just `cluster` for the dashboard.")
 			return nil
 		},

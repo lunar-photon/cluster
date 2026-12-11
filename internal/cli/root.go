@@ -197,6 +197,7 @@ Run with no arguments in a terminal to open the dashboard.`,
 					return err
 				}
 				fmt.Printf("Connected to %s; other commands reuse this connection for %s after last use.\n", e.R.Host, e.R.Persist)
+				ensureSetUp(e)
 				return nil
 			},
 		},
@@ -213,6 +214,7 @@ Run with no arguments in a terminal to open the dashboard.`,
 					return err
 				}
 				fmt.Printf("Logged in as %s.\n", e.R.Host)
+				ensureSetUp(e)
 				return nil
 			},
 		},

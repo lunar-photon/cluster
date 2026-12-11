@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/lunar-photon/cluster/internal/lifecycle"
 	"github.com/lunar-photon/cluster/internal/remote"
+	"github.com/lunar-photon/cluster/internal/session"
 	"github.com/lunar-photon/cluster/internal/slurm"
 )
 
@@ -126,10 +128,13 @@ usually can't install packages from inside a notebook.`,
 				return err
 			}
 			facts, err := runSetup(e, yes, skipTmux, reinstall)
-			if err != nil || skipJupyter {
-				return err
+			if err == nil && !skipJupyter {
+				err = setupJupyter(e, facts, yes, installJupyter, with)
 			}
-			return setupJupyter(e, facts, yes, installJupyter, with)
+			if err == nil && (yes || term.IsTerminal(int(os.Stdin.Fd()))) { // without a terminal nothing was offered
+				markSetUp(e.R.Host)
+			}
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&skipJupyter, "no-jupyter", false, "don't offer to install JupyterLab")
@@ -139,6 +144,39 @@ usually can't install packages from inside a notebook.`,
 	cmd.Flags().BoolVar(&skipTmux, "no-tmux", false, "don't offer to install tmux")
 	cmd.Flags().BoolVar(&reinstall, "reinstall-tmux", false, "build and install tmux even if one is already there")
 	return cmd
+}
+
+// setupStamp marks a user@host that `cluster setup` has checked.
+func setupStamp(host string) string {
+	return filepath.Join(session.Dir(), "setup-done-"+strings.ReplaceAll(host, "/", "_"))
+}
+
+func markSetUp(host string) {
+	_ = os.MkdirAll(session.Dir(), 0o700)
+	_ = os.WriteFile(setupStamp(host), nil, 0o600)
+}
+
+// ensureSetUp runs setup (which asks before installing anything) the first
+// time a user@host is used from this computer, so a new cluster or login gets
+// tmux and JupyterLab. A failed setup is reported and retried next time; it
+// does not stop the command.
+func ensureSetUp(e *lifecycle.Env) {
+	if e.R.DryRun || !term.IsTerminal(int(os.Stdin.Fd())) {
+		return
+	}
+	if _, err := os.Stat(setupStamp(e.R.Host)); err == nil {
+		return
+	}
+	fmt.Printf("First use of %s from this computer: checking it for tmux and JupyterLab.\n", e.R.Host)
+	facts, err := runSetup(e, false, false, false)
+	if err == nil {
+		err = setupJupyter(e, facts, false, false, nil)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Setup did not finish (%v); it runs again next time, or run `cluster setup`.\n", err)
+		return
+	}
+	markSetUp(e.R.Host)
 }
 
 // runSetup reports on the cluster and handles tmux; it returns what it

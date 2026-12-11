@@ -75,6 +75,7 @@ with Ctrl+b d, and come back later with cluster attach.`,
 				return fmt.Errorf("a node terminal needs an interactive terminal; from scripts use cluster exec or cluster submit")
 			}
 			mountToo := alwaysMount || withMount || browse || cmd.Flags().Changed("dir")
+			ensureSetUp(e)
 			return e.StartShell(lifecycle.ShellOpts{
 				Req: req, Profile: profile, Mount: mountToo, RemoteDir: remoteDir, Browse: browse,
 				Persist: !pf.noPersist, Overlap: !pf.noOverlap,
@@ -296,6 +297,7 @@ Jupyter must be on the remote PATH after [jupyter] setup runs, e.g.
 			if dir == "" {
 				dir = e.Cfg.Jupyter.Dir
 			}
+			ensureSetUp(e)
 			return e.Jupyter(lifecycle.JupyterOpts{
 				Req: req, Profile: profile, Dir: dir, Port: port, Browse: !noBrowser, Renew: renew,
 			})
