@@ -14,12 +14,24 @@ It is a single Go binary with no runtime dependencies beyond OpenSSH. Mounting n
 
 ## Install
 
+On Ubuntu, or any Linux or macOS, without Go, git or root:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/lunar-photon/cluster/main/install.sh | bash
+cluster init          # first time only: asks the cluster which accounts, QOS and partitions you can use
+```
+
+This downloads the latest release binary for your system into `~/.local/bin`, checks it against the release's SHA-256 sums, and lists any of `ssh`, `rsync`, `sshfs` and `pip` that are missing, with the `sudo apt install` line for them. If `~/.local/bin` was not there before, log out and back in (or open a new login shell) so Ubuntu puts it on your `PATH`.
+
+To build from source instead (Go 1.23+):
+
 ```bash
 git clone https://github.com/lunar-photon/cluster.git
 cd cluster
-./install.sh          # builds with Go 1.23+, installs ~/.local/bin/cluster, runs `cluster setup`
-cluster init          # first time only: asks the cluster which accounts, QOS and partitions you can use
+./install.sh          # builds this checkout, installs ~/.local/bin/cluster, runs `cluster setup`
 ```
+
+In a checkout without Go 1.23+, `./install.sh` installs the latest release instead.
 
 An existing `cluster`, `cluster-tui` or `cluster-jupyter` in `~/.local/bin` is moved to `~/.local/share/cluster/previous-install` rather than overwritten.
 
@@ -36,7 +48,7 @@ Add packages for your notebooks with `--with numpy,matplotlib`; compute nodes us
 
 The first JupyterLab start on a node can take a few minutes while it reads its files off the network filesystem; `cluster jupyter` waits, says so, and opens the browser once it answers.
 
-`make dist` builds static binaries for Linux and macOS (amd64 and arm64).
+`make dist` builds static binaries for Linux and macOS (amd64 and arm64) and their `SHA256SUMS`: upload all five files to a GitHub release, and the one-line install picks them up.
 
 ## Commands
 
