@@ -138,14 +138,12 @@ func (c *Client) MasterAlive() bool {
 // key) on the user's terminal. Later non-interactive calls (BatchMode) then
 // ride on the connection.
 func (c *Client) EnsureMaster() error {
-	var in *bufio.Reader // nil: no terminal to ask on
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		in = bufio.NewReader(os.Stdin)
-	}
-	return c.ensureMaster(in)
+	in, stop, done := terminalInput() // in is nil without a terminal to ask on
+	defer done()
+	return c.ensureMaster(in, stop)
 }
 
-func (c *Client) ensureMaster(in *bufio.Reader) error {
+func (c *Client) ensureMaster(in *bufio.Reader, stop func()) error {
 	if c.ControlPath == "" || c.MasterAlive() {
 		return nil
 	}
@@ -158,12 +156,12 @@ func (c *Client) ensureMaster(in *bufio.Reader) error {
 		return fmt.Errorf("%w: could not reach %s: %s", ErrConnection, c.Host, msg)
 	case keyRefused(msg) && in != nil:
 		fmt.Fprintf(os.Stderr, "%s does not accept your SSH key yet. Setting up password-free login.\n", c.Host)
-		err := c.setupKey(in)
+		err := c.setupKey(in, stop)
 		if err == nil {
 			c.hostSettled(orig)
 			return nil
 		}
-		if errors.Is(err, ErrCancelled) {
+		if errors.Is(err, ErrCancelled) || errors.Is(err, ErrNoHome) || errors.Is(err, ErrConnection) { // a password login can't help either
 			c.Host = orig
 			return err
 		}

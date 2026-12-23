@@ -2,6 +2,7 @@ package remote
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +11,17 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 )
 
 // ErrCancelled is returned when the user pressed Ctrl+C during key setup.
 var ErrCancelled = errors.New("login cancelled")
+
+// ErrNoHome is returned when the password was accepted but the cluster has
+// no home directory for the user, so no key can be stored there.
+var ErrNoHome = errors.New("no home directory on the cluster")
 
 // openKeyMaster opens the shared connection with key login only (no
 // prompts) and returns what ssh printed on failure.
@@ -56,8 +62,13 @@ func (c *Client) ChangeUser() error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return fmt.Errorf("changing the username needs a terminal to ask in")
 	}
+	in, stop, done := terminalInput()
+	defer done()
+	if in == nil {
+		return fmt.Errorf("changing the username needs a terminal to ask in")
+	}
 	orig := c.Host
-	if err := c.setupKey(bufio.NewReader(os.Stdin)); err != nil {
+	if err := c.setupKey(in, stop); err != nil {
 		c.Host = orig
 		return err
 	}
@@ -70,7 +81,7 @@ func (c *Client) ChangeUser() error {
 // installed. A user whose key already works needs no password. A wrong
 // username or password asks again; Ctrl+C quits. It
 // leaves c.Host at the username tried last.
-func (c *Client) setupKey(in *bufio.Reader) error {
+func (c *Client) setupKey(in *bufio.Reader, stop func()) error {
 	// Some callers trap Ctrl+C (e.g. Reconnect), so watch for it here.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
@@ -96,7 +107,7 @@ func (c *Client) setupKey(in *bufio.Reader) error {
 	for {
 		user := c.sshUser()
 		fmt.Fprintf(os.Stderr, "Username on %s [%s]: ", hostname, user)
-		line, err := readLine(in, sig)
+		line, err := readLine(in, stop, sig)
 		if err != nil {
 			return err
 		}
@@ -111,12 +122,20 @@ func (c *Client) setupKey(in *bufio.Reader) error {
 			return nil // key already installed for this user: no password needed
 		}
 		fmt.Fprintf(os.Stderr, "Enter the password for %s once; your key is installed so later logins need none.\n", c.Host)
-		cp := exec.Command("ssh-copy-id", "-i", key+".pub", "-o", "ConnectTimeout=10", c.Host)
-		cp.Stdin, cp.Stdout, cp.Stderr = os.Stdin, os.Stdout, os.Stderr
+		// ControlPath=none: no lingering ssh keeps the stderr pipe open.
+		cp := exec.Command("ssh-copy-id", "-i", key+".pub", "-o", "ConnectTimeout=10", "-o", "ControlPath=none", c.Host)
+		var errOut bytes.Buffer // ssh asks for the password on /dev/tty, so stderr can be read too
+		cp.Stdin, cp.Stdout, cp.Stderr = os.Stdin, os.Stdout, io.MultiWriter(os.Stderr, &errOut)
 		if err := cp.Run(); err != nil {
-			if len(sig) > 0 {
+			if len(sig) > 0 || ExitCode(err) == 130 { // 130: ended by Ctrl+C, even if our signal is late
 				fmt.Fprintln(os.Stderr)
 				return ErrCancelled
+			}
+			if msg := errOut.String(); unreachable(msg) || dropped(msg) {
+				return fmt.Errorf("%w: %s dropped the connection, as servers do after several failed logins in a row. Wait a few minutes and try again", ErrConnection, hostname)
+			}
+			if strings.Contains(errOut.String(), "Could not chdir to home directory") {
+				return fmt.Errorf("%w: the password was accepted, but %s has no home directory for %s, so the key can't be stored. Ask the cluster's admins to restore it; trying again won't help", ErrNoHome, hostname, user)
 			}
 			fmt.Fprintln(os.Stderr, "Could not install the key (wrong username or password?). Try again, or Ctrl-C to quit.")
 			continue
@@ -128,10 +147,33 @@ func (c *Client) setupKey(in *bufio.Reader) error {
 	}
 }
 
-// readLine reads one line, or returns ErrCancelled on Ctrl+C.
-// shortcut: on Ctrl+C the reading goroutine stays blocked on stdin until the
-// next line; fine because the command then ends.
-func readLine(in *bufio.Reader, sig <-chan os.Signal) (string, error) {
+// dropped: the server closed the connection before asking for a password.
+func dropped(msg string) bool {
+	return strings.Contains(msg, "kex_exchange_identification") || strings.Contains(msg, "Connection reset") ||
+		strings.Contains(msg, "Connection closed by")
+}
+
+// terminalInput opens the terminal for prompts through a handle of its own,
+// so a read cut short by Ctrl+C is ended by closing it (stop). A read left
+// pending on stdin would take keys from whatever runs next, such as the
+// dashboard after a cancelled login. in is nil without a terminal; call done
+// when finished.
+func terminalInput() (in *bufio.Reader, stop, done func()) {
+	nop := func() {}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil, nop, nop
+	}
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return nil, nop, nop
+	}
+	closeTTY := func() { tty.Close() }
+	return bufio.NewReader(tty), closeTTY, closeTTY
+}
+
+// readLine reads one line, or returns ErrCancelled on Ctrl+C. On Ctrl+C it
+// calls stop (if any) to end the pending read, and waits briefly for it.
+func readLine(in *bufio.Reader, stop func(), sig <-chan os.Signal) (string, error) {
 	type result struct {
 		line string
 		err  error
@@ -146,6 +188,13 @@ func readLine(in *bufio.Reader, sig <-chan os.Signal) (string, error) {
 		return r.line, nil
 	case <-sig:
 		fmt.Fprintln(os.Stderr)
+		if stop != nil {
+			stop()
+			select { // the read ends once its file is closed
+			case <-got:
+			case <-time.After(time.Second):
+			}
+		}
 		return "", ErrCancelled
 	}
 }
