@@ -17,6 +17,17 @@ type LogPath struct {
 	Path string    `json:"path"`
 	Name string    `json:"name,omitempty"`
 	Seen time.Time `json:"seen"`
+	// Copy says what `cluster fetch` brings back; set for jobs that
+	// `cluster submit` started from this computer.
+	Copy *CopyBack `json:"copy,omitempty"`
+}
+
+// CopyBack is a job's project here and on the cluster, and its result paths.
+type CopyBack struct {
+	Host   string   `json:"host"`
+	Local  string   `json:"local"`
+	Remote string   `json:"remote"`
+	Paths  []string `json:"paths,omitempty"`
 }
 
 // LogCache is a small JSON file of job ID → LogPath, capped in size.
@@ -37,6 +48,9 @@ func (c *LogCache) Remember(entries map[string]LogPath) error {
 	return c.update(func(m map[string]LogPath) {
 		for id, e := range entries {
 			if e.Path != "" {
+				if old := m[id]; e.Copy == nil && old.Path == e.Path {
+					e.Copy = old.Copy // seen again while running
+				}
 				m[id] = e
 			}
 		}

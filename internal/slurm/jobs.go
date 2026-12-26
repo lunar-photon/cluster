@@ -196,6 +196,7 @@ type Accounting struct {
 	MaxRSSMB            int // -1 when the cluster doesn't record it
 	Start, End          time.Time
 	WorkDir             string
+	inSacct             bool // sacct lists the job, so with it all tasks of an array
 }
 
 // Failed reports whether the job ended in any way other than success.
@@ -204,7 +205,7 @@ func (a Accounting) Failed() bool {
 }
 
 // Final reports whether the job has ended.
-func (a Accounting) Final() bool { return !IsActive(a.State) }
+func (a Accounting) Final() bool { return a.State != "COMPLETING" && !IsActive(a.State) }
 
 // CPUEfficiency is TotalCPU / (Elapsed × AllocCPUs), or -1 when unknown.
 func (a Accounting) CPUEfficiency() float64 {
@@ -215,27 +216,6 @@ func (a Accounting) CPUEfficiency() float64 {
 }
 
 var sacctFields = "JobID,JobName,Partition,State,ExitCode,Elapsed,Timelimit,AllocCPUS,TotalCPU,MaxRSS,Start,End,WorkDir"
-
-// Accounting queries sacct for the given job IDs, or, with no IDs, for the
-// user's jobs since `since` (a sacct time such as "now-1days").
-func (c *Client) Accounting(ctx context.Context, ids []string, since string) ([]Accounting, error) {
-	argv := []string{"sacct", "--noheader", "--parsable2", "--delimiter=" + sep, "--format=" + sacctFields}
-	if len(ids) > 0 {
-		argv = append(argv, "--jobs="+strings.Join(ids, ","))
-	} else {
-		argv = append(argv, "--starttime="+since)
-	}
-	// $USER must expand on the cluster, so it can't go through Join's quoting.
-	cmd := remote.Join(argv...)
-	if len(ids) == 0 {
-		cmd += ` --user="$USER"`
-	}
-	out, err := c.R.Output(ctx, cmd, nil)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAccounting(out), nil
-}
 
 // ParseAccounting folds step lines (123.batch, 123.0) into their job.
 func ParseAccounting(out string) []Accounting {

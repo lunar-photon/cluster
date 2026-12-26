@@ -183,6 +183,7 @@ Run with no arguments in a terminal to open the dashboard.`,
 		infoCmd(g),
 		logsCmd(g),
 		submitCmd(g),
+		fetchCmd(g),
 		waitCmd(g),
 		&cobra.Command{
 			Use:   "connect",
@@ -253,12 +254,41 @@ func runTUI(g *globals) error {
 
 func Execute() int {
 	if err := NewRoot().Execute(); err != nil {
-		if !errors.Is(err, errJobFailed) { // already reported with the job's state
+		if !errors.Is(err, errJobFailed) && !errors.Is(err, errJobUnknown) && !errors.Is(err, errInterrupted) { // already reported with the job's state
 			fmt.Fprintln(os.Stderr, "Error:", err)
 		}
-		return 1
+		return exitCode(err)
 	}
 	return 0
+}
+
+const exitCodesHelp = `  0    every job succeeded
+  1    any other error
+  2    wait --timeout ran out
+  3    refused: a [policy] rule, or no partition for the request; nothing ran
+  4    the cluster couldn't be reached; nothing was submitted
+  5    unknown how the job ended, or whether it was submitted
+  6    the job failed, timed out or was cancelled (its own code is in --json)
+  130  interrupted; the job keeps running
+`
+
+// exitCode maps an error to the codes in exitCodesHelp.
+func exitCode(err error) int {
+	var refused *lifecycle.RefusedError
+	var policy *lifecycle.PolicyError
+	switch {
+	case errors.Is(err, errJobFailed):
+		return 6
+	case errors.Is(err, errInterrupted):
+		return 130
+	case errors.Is(err, errJobUnknown), errors.Is(err, errSubmitUnknown):
+		return 5
+	case errors.As(err, &refused), errors.As(err, &policy):
+		return 3
+	case errors.Is(err, remote.ErrConnection):
+		return 4
+	}
+	return 1
 }
 
 // onceADay reports true at most once every 24 hours per name, using a stamp

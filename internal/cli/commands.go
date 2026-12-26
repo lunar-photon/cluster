@@ -505,7 +505,9 @@ when a job's limit is shorter than that.
 
 --since 1d adds jobs that ended in that window, from Slurm's accounting:
 state, exit code, run time against the limit, CPU efficiency (CPU time used
-over cores × run time) and peak memory where the cluster records it.`,
+over cores × run time) and peak memory where the cluster records it. On a cluster
+without accounting it lists the jobs whose own record of their end exists
+(those from cluster submit that weren't killed) or that Slurm still remembers.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := g.env()

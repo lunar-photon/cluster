@@ -200,6 +200,10 @@ func (c *Client) Output(ctx context.Context, remoteCmd string, stdin io.Reader) 
 	cmd.Stdin = stdin
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// Killed for taking too long: says nothing about the remote command.
+		return stdout.String(), fmt.Errorf("%w: no answer from %s in time", ErrConnection, c.Host)
+	}
 	return stdout.String(), wrapErr(err, stderr.String())
 }
 

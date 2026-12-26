@@ -87,3 +87,37 @@ func TestCheckRequestPartitionLimits(t *testing.T) {
 		t.Errorf("unknown partition: %v", err)
 	}
 }
+
+func TestPickPartition(t *testing.T) {
+	part := func(name, limit string, free int) slurm.Summary {
+		return slurm.Summary{Allowed: true, PartitionInfo: &slurm.PartitionInfo{Name: name, MaxTime: limit,
+			Nodes: []*slurm.Node{{State: "MIXED", CPUs: 32, CPUAlloc: 32 - free, MemMB: 64000}}}}
+	}
+	gpu := part("gpu", "2-00:00:00", 32)
+	gpu.GPUsTotal = 2
+	parts := []slurm.Summary{part("extended", "15-00:00:00", 32), part("short", "02:00:00", 0),
+		part("long", "2-00:00:00", 8), gpu, part("xlong", "5-00:00:00", 32)}
+	for _, tc := range []struct {
+		base, time string
+		cpus       int
+		allowed    []string
+		tried      map[string]bool
+		want       string // "" means refused
+	}{
+		{"short", "01:00:00", 4, nil, nil, "short"}, // fits, though it is full now
+		{"short", "10:00:00", 4, nil, nil, "long"},
+		{"short", "10:00:00", 16, nil, nil, "xlong"}, // long has no room for 16 cores
+		{"short", "10:00:00", 4, []string{"short", "extended"}, nil, "extended"},
+		{"short", "10:00:00", 4, nil, map[string]bool{"long": true}, "xlong"},
+		{"short", "01:00:00", 4, nil, map[string]bool{"short": true}, "long"},
+		{"short", "30-00:00:00", 4, nil, nil, ""},
+		{"short", "10:00:00", 64, nil, nil, ""},
+		{"nosuch", "10:00:00", 4, nil, nil, "nosuch"}, // for CheckRequest to refuse
+	} {
+		got, err := pickPartition(parts, slurm.Request{Slurm: config.Slurm{Partition: tc.base, Time: tc.time, CPUs: tc.cpus}}, tc.allowed, tc.tried)
+		var refused *RefusedError
+		if got != tc.want || (tc.want == "") != errors.As(err, &refused) {
+			t.Errorf("%+v: got %q, %v", tc, got, err)
+		}
+	}
+}

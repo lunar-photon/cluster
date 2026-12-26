@@ -100,6 +100,9 @@ func newFake(t *testing.T, srunCodes ...string) *fake {
 	os.Mkdir(bin, 0o755)
 	for name, body := range map[string]string{
 		"ssh": fakeSSH, "sbatch": fakeSbatch, "squeue": fakeSqueue, "scancel": fakeScancel, "srun": fakeSrun,
+		// No partition info, as on an unusual Slurm: otherwise a compute
+		// node's real scontrol answers and the tests' partition is refused.
+		"scontrol": "#!/bin/sh\nexit 1\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)

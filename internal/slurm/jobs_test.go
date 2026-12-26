@@ -10,10 +10,10 @@ import (
 func TestParseJobDetailAndExpand(t *testing.T) {
 	line := "JobId=900 JobName=fit_run UserId=alice(1001) GroupId=lab(1001) JobState=RUNNING Reason=None " +
 		"RunTime=00:11:17 TimeLimit=04:00:00 StartTime=2026-10-19T19:51:14 EndTime=2026-10-19T23:51:14 " +
-		"Partition=batch NodeList=cn3 NumCPUs=4 WorkDir=/home/alice " +
+		"Partition=batch AllocNode:Sid=login1:42 NodeList=cn3 NumCPUs=4 WorkDir=/home/alice " +
 		"StdErr=/home/alice/runs/%x_%j.err StdOut=/home/alice/runs/.slurm_%j.log ExitCode=0:0"
 	d := ParseJobDetail(line)
-	if d.ID != "900" || d.Name != "fit_run" || d.User != "alice" || d.NumCPUs != 4 || d.TimeLimit != 4*time.Hour {
+	if d.ID != "900" || d.Name != "fit_run" || d.Partition != "batch" || d.User != "alice" || d.NumCPUs != 4 || d.TimeLimit != 4*time.Hour {
 		t.Fatalf("%+v", d)
 	}
 	if d.StdOut != "/home/alice/runs/.slurm_900.log" || d.StdErr != "/home/alice/runs/fit_run_900.err" {

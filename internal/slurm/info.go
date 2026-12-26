@@ -231,7 +231,7 @@ func ParseInfo(out string) *Info {
 	return info
 }
 
-var kvKey = regexp.MustCompile(`(?:^|\s)([A-Za-z][A-Za-z0-9_/]*)=`)
+var kvKey = regexp.MustCompile(`(?:^|\s)([A-Za-z][A-Za-z0-9_/:]*)=`) // a colon for "AllocNode:Sid="
 
 // keyValues splits a `scontrol -o` line. Values may contain spaces (OS=...,
 // Reason=...), so each value runs up to the next " Key=".
@@ -650,4 +650,16 @@ func (c *Client) PartitionLimits(ctx context.Context, name string) (p *Partition
 	}
 	p = parsePartition(keyValues(strings.TrimSpace(out)))
 	return p, p.Name != "", nil
+}
+
+// CanStart reports whether the partition has the nodes, cores, memory and
+// GPUs free for the request now. Jobs already waiting there may still go first.
+func (s Summary) CanStart(r Request) bool {
+	fit := 0
+	for _, n := range s.Nodes {
+		if n.FreeCPUs() >= max(1, r.CPUs) && n.MemMB-n.AllocMemMB >= memMB(r.Mem) && n.FreeGPUs() >= r.GPUs {
+			fit++
+		}
+	}
+	return fit >= max(1, r.Nodes)
 }

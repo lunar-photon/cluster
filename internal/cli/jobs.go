@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -23,11 +22,17 @@ import (
 	"github.com/lunar-photon/cluster/internal/slurm"
 )
 
-// errJobFailed makes a command exit non-zero after it has printed why.
-var errJobFailed = errors.New("job did not complete successfully")
+// errJobFailed and errJobUnknown make a command exit non-zero after it has
+// printed why.
+var (
+	errJobFailed  = errors.New("job did not complete successfully")
+	errJobUnknown = errors.New("no record of how the job ended")
+)
 
 // errInterrupted reports that the user stopped waiting (the job continues).
 var errInterrupted = errors.New("interrupted")
+
+var errWaitTimeout = errors.New("timed out")
 
 // runWaitQuiet waits for one job to leave the queue, without printing.
 func runWaitQuiet(e *lifecycle.Env, id string) error {
@@ -349,21 +354,20 @@ func runLogs(e *lifecycle.Env, id, path string, n int, follow, asJSON bool) erro
 		if !asJSON {
 			fmt.Fprintf(os.Stderr, "\nStopped following; job %s keeps running (cluster logs -f %s to resume).\n", id, id)
 		}
-		return nil
+		return errInterrupted
 	}
-	acc := finalState(e, id)
-	if acc == nil {
-		return nil
+	// l != nil: Slurm knew the job a moment ago, so its end will show up.
+	accs, err := waitOutcomes(e, []string{id}, func(string) bool { return l != nil }, nil, time.Time{})
+	if err != nil {
+		return err
 	}
+	acc := worst(accs)
 	if asJSON {
 		_ = jsonLine(map[string]any{"type": "end", "job": accountingJSON(*acc)})
 	} else {
 		fmt.Fprintln(os.Stderr, endedText(*acc))
 	}
-	if acc.Failed() {
-		return errJobFailed
-	}
-	return nil
+	return outcomeErr([]slurm.Accounting{*acc})
 }
 
 // jsonLine writes one compact JSON object per line (for streaming).
@@ -427,18 +431,91 @@ func logsHeader(w io.Writer, id, path string, l *slurm.Live) {
 	fmt.Fprintf(w, "%s\n%s\n", strings.Join(parts, " · "), path)
 }
 
-// finalState is the job's sacct record, or nil if Slurm has none yet.
+// finalState is how the job ended as far as anything knows now, or nil if
+// the cluster could not be asked. See waitOutcomes for a job that just ended.
 func finalState(e *lifecycle.Env, id string) *slurm.Accounting {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	acc, err := e.Slurm.Accounting(ctx, []string{id}, "")
-	if err != nil || len(acc) == 0 {
+	if err != nil {
 		return nil
+	}
+	if known, missing := slurm.Outcomes([]string{id}, acc); len(missing) == 0 {
+		return worst(known)
+	}
+	return &slurm.Accounting{ID: id, State: slurm.StateUnknown, MaxRSSMB: -1}
+}
+
+// worst picks the entry that decides the outcome: a failed one, if any.
+func worst(acc []slurm.Accounting) *slurm.Accounting {
+	for i := range acc {
+		if acc[i].Failed() {
+			return &acc[i]
+		}
 	}
 	return &acc[0]
 }
 
+// recordGrace is how long a job that just ended gets to show up in the
+// accounting or in its own record: a shared disk can lag by minutes.
+var recordGrace = 5 * time.Minute
+
+// waitOutcomes finds how jobs ended, once they have left the queue. Jobs in
+// justEnded get recordGrace to show up; what nothing knows about after that
+// is listed as UNKNOWN. A lost connection says nothing about the jobs, so
+// it asks again for as long as it takes. sig stops it with errInterrupted,
+// and passing deadline (if not zero) with errWaitTimeout.
+func waitOutcomes(e *lifecycle.Env, ids []string, justEnded func(id string) bool, sig <-chan os.Signal, deadline time.Time) ([]slurm.Accounting, error) {
+	started := time.Now()
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		acc, err := e.Slurm.Accounting(ctx, ids, "")
+		cancel()
+		if err != nil && !slurm.Transient(err) {
+			return nil, err
+		}
+		if err == nil {
+			known, missing := slurm.Outcomes(ids, acc)
+			again := false
+			for _, id := range missing {
+				again = again || justEnded(id)
+			}
+			if !again || time.Since(started) > recordGrace {
+				for _, id := range missing {
+					known = append(known, slurm.Accounting{ID: id, State: slurm.StateUnknown, MaxRSSMB: -1})
+				}
+				return known, nil
+			}
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, errWaitTimeout
+		}
+		select {
+		case <-sig:
+			return nil, errInterrupted
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// outcomeErr turns job outcomes into the command's result: a failure
+// outranks an unknown end, and nil means every job is known to have succeeded.
+func outcomeErr(acc []slurm.Accounting) error {
+	var err error
+	for _, a := range acc {
+		if a.Unknown() {
+			err = errJobUnknown
+		} else if a.Failed() {
+			return errJobFailed
+		}
+	}
+	return err
+}
+
 func endedText(a slurm.Accounting) string {
+	if a.Unknown() {
+		return "job " + a.ID + ": no record of how it ended (Slurm has forgotten it and it left none, as when a job is killed); not counted as a success"
+	}
 	s := fmt.Sprintf("job %s %s: %s", a.ID, a.Name, a.State)
 	if !a.Final() {
 		return s
@@ -492,13 +569,9 @@ func followOutput(e *lifecycle.Env, id, path string, n int, out io.Writer) (inte
 		case <-sig:
 			stop()
 			return true, nil
-		case err := <-done:
+		case <-done:
 			// tail ended on its own: the connection dropped.
-			var ee *exec.ExitError
-			if errors.As(err, &ee) {
-				return false, fmt.Errorf("lost the connection while following job %s; run cluster logs -f %s again", id, id)
-			}
-			return false, err
+			return false, fmt.Errorf("%w while following job %s; run cluster logs -f %s again", remote.ErrConnection, id, id)
 		case <-tick.C:
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			_, alive, err := e.Slurm.Alive(ctx, id)
@@ -522,9 +595,14 @@ func waitCmd(g *globals) *cobra.Command {
 		Use:   "wait [JOBID...]",
 		Short: "Block until jobs end; exit non-zero if any failed",
 		Long: `Wait until every given job (or every active job matching --name) has ended,
-then print each one's final state, exit code and run time from Slurm's
-accounting. Exits 1 if any job failed, timed out or was cancelled, so it
-fits in scripts: cluster wait 123 && cluster logs 123.
+then print each one's final state, exit code and run time: from Slurm's
+accounting, from its controller (which remembers a job for some minutes), or
+from the record that jobs started by cluster submit write in
+~/.cluster/jobs on the cluster.
+
+It fits in scripts: cluster wait 123 && cluster logs 123. Exit codes:
+` + exitCodesHelp + `
+A dropped connection says nothing about the jobs, so wait keeps asking.
 
 Jobs that already ended are reported straight away.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -577,7 +655,7 @@ func runWait(e *lifecycle.Env, ids []string, interval, limit time.Duration, noti
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		jobs, err := e.Slurm.Jobs(ctx, ids...)
 		cancel()
-		if err != nil && !errors.Is(err, remote.ErrConnection) {
+		if err != nil && !slurm.Transient(err) {
 			return err
 		}
 		active := 0
@@ -610,24 +688,28 @@ func runWait(e *lifecycle.Env, ids []string, interval, limit time.Duration, noti
 		}
 	}
 
-	// squeue has let go of them; sacct has the final word. It can lag a few
-	// seconds behind, so retry briefly until every job shows a final state.
-	var acc []slurm.Accounting
-	for i := 0; i < 6; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		a, err := e.Slurm.Accounting(ctx, ids, "")
-		cancel()
-		if err == nil {
-			acc = a
-			if allFinal(acc, len(ids)) {
-				break
+	// Those seen in the queue until now ended just now.
+	acc, err := waitOutcomes(e, ids, func(id string) bool {
+		for seen := range states {
+			if seen == id || strings.HasPrefix(seen, id+"_") {
+				return true
 			}
 		}
-		time.Sleep(5 * time.Second)
+		return false
+	}, sig, deadline)
+	if err == errInterrupted {
+		os.Exit(130)
+	} else if err == errWaitTimeout {
+		fmt.Fprintf(os.Stderr, "Gave up after %s; the jobs left the queue, but how they ended isn't known yet.\n", limit)
+		os.Exit(2)
+	} else if err != nil {
+		return err
 	}
-	failed := 0
+	failed, unknown := 0, 0
 	for _, a := range acc {
-		if a.Failed() {
+		if a.Unknown() {
+			unknown++
+		} else if a.Failed() {
 			failed++
 		}
 	}
@@ -636,7 +718,7 @@ func runWait(e *lifecycle.Env, ids []string, interval, limit time.Duration, noti
 		for _, a := range acc {
 			out = append(out, accountingJSON(a))
 		}
-		_ = printJSON(map[string]any{"jobs": out, "all_ok": failed == 0})
+		_ = printJSON(map[string]any{"jobs": out, "all_ok": failed+unknown == 0})
 	} else {
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, "JOBID\tNAME\tSTATE\tEXIT\tRAN\tLIMIT")
@@ -650,13 +732,12 @@ func runWait(e *lifecycle.Env, ids []string, interval, limit time.Duration, noti
 		msg := fmt.Sprintf("%d job(s) finished", len(acc))
 		if failed > 0 {
 			msg = fmt.Sprintf("%d of %d job(s) failed", failed, len(acc))
+		} else if unknown > 0 {
+			msg = fmt.Sprintf("%d of %d job(s) ended with no record of how", unknown, len(acc))
 		}
 		lifecycle.DesktopNotify(msg)
 	}
-	if failed > 0 {
-		return errJobFailed
-	}
-	return nil
+	return outcomeErr(acc)
 }
 
 func allFinal(acc []slurm.Accounting, want int) bool {

@@ -21,6 +21,8 @@ const Marker = "submitted-by-cluster"
 type Request struct {
 	config.Slurm
 	Name string
+	// Nodes is how many nodes to ask for, each with CPUs cores; 0 leaves it out.
+	Nodes int
 	// NoMarker leaves out the --comment marker (for tests of the flag set).
 	NoMarker bool
 }
@@ -41,6 +43,9 @@ func (r Request) Args() []string {
 	}
 	if r.QOS != "" {
 		a = append(a, "--qos="+r.QOS)
+	}
+	if r.Nodes > 0 {
+		a = append(a, "--nodes="+strconv.Itoa(r.Nodes), "--ntasks-per-node=1")
 	}
 	if r.CPUs > 0 {
 		a = append(a, "--cpus-per-task="+strconv.Itoa(r.CPUs))
@@ -201,6 +206,16 @@ func (c *Client) Cancel(ctx context.Context, ids ...string) error {
 		return nil
 	}
 	return err
+}
+
+// CancelPending cancels a job only if it hasn't started, and reports whether
+// it is gone.
+func (c *Client) CancelPending(ctx context.Context, id string) (gone bool, err error) {
+	if _, err := c.R.Run(ctx, "scancel", "--state=PENDING", id); err != nil && !strings.Contains(err.Error(), "Invalid job id") {
+		return false, err
+	}
+	_, alive, err := c.Alive(ctx, id)
+	return err == nil && !alive, err
 }
 
 // Alive reports whether a job is still pending or running.

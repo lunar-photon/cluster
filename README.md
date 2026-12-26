@@ -61,7 +61,8 @@ The first JupyterLab start on a node can take a few minutes while it reads its f
 | `cluster jupyter [-g] [--renew]` | **Jupyter session on node**: JupyterLab on a compute node, opened in your browser; `--renew` carries it past the time limit |
 | `cluster submit [OPTIONS] -- CMD...` | Syncs the project, runs CMD as a batch job, follows its output, fetches results |
 | `cluster logs [JOBID] [-f]` | Shows or follows any job's output, with progress and last-output age |
-| `cluster wait JOBID... \| --name GLOB` | Waits until jobs end; exits non-zero if any failed |
+| `cluster fetch JOBID [PATH...]` | Copies a submitted job's results back, without running it again |
+| `cluster wait JOBID... \| --name GLOB` | Waits until jobs end; exits non-zero unless all are known to have succeeded |
 | `cluster attach [JOBID]` | Reconnects to a running session |
 | `cluster ps` | Lists sessions this tool started and whether they are still running |
 | `cluster stop JOBID \| --all` | Cancels the job, closes tunnels, unmounts |
@@ -113,13 +114,19 @@ It refreshes every 30 seconds (`r` for now).
 cluster submit -c 4 -t 01:00:00 --fetch results/ -- python fit.py --all
 ```
 
-1. It copies the project to the cluster with the `[sync]` excludes. The project is the directory holding `.cluster.toml` (see below), else the current one. It goes to `remote_path` from `.cluster.toml`, else a directory of the same name in your remote home.
-2. It checks the request against the partition and the usage rules.
+1. It checks the request against the partition and the usage rules.
+2. It copies the project to the cluster with the `[sync]` excludes, or only the paths named with `--push`. The project is the directory holding `.cluster.toml` (see below), else the current one. It goes to `remote_path` from `.cluster.toml`, else a directory of the same name in your remote home. If copying fails, nothing is submitted.
 3. It submits a batch job that runs the command in that directory. The job is named after the script (`fit` here, after the job prefix) and its output goes to `.cluster-logs/` there.
 4. It prints the output as it comes, then how the job ended.
 5. It copies back the `--fetch` paths, even after a failure.
 
 Ctrl+C stops following; the job keeps running. `--detach` returns right after submitting, and `--no-follow` waits quietly. Without `-t` and with no time limit in the config, the limit comes from earlier runs with the same job name.
+
+**Copies keep the newer file.** In both directions, `submit` skips a file that is newer at the destination and names it. A push therefore can't overwrite output that a running job is writing, and a fetch can't overwrite a file you edited in the meantime. If the connection fails while results are copied back, the copy is tried again for a few minutes. After that, `cluster fetch JOBID` repeats the copy without rerunning the job.
+
+**Variables and nodes.** Variables set on your computer don't reach the job, so pass them with `--env NAME=VALUE` (repeatable). `-N 2` asks for two nodes, each with the `-c` cores and one task. The command itself runs on the first node, and `srun` inside it starts a task on each.
+
+**When there is no room.** With `--wait-slot`, `submit` waits for a free slot when `max_jobs` or `max_total_cpus` is reached. Several `submit` commands on one computer take turns, so two of them can't take the same slot. With `--fit-partition`, a time limit too long for the partition moves the job to the shortest longer partition that has the cores, memory and GPUs free now, and the job is refused if there is none. Other people's waiting jobs can still go first there. `--max-pending 2m` therefore moves a job that is still pending after two minutes to the next partition that fits, and back to the first one if none is left and the time limit fits it.
 
 Before anything is submitted (by `submit`, `terminal`, `jupyter`, `exec` or `setup`), the request is checked against its partition. A time limit longer than the partition allows, or a partition that doesn't exist, is refused with the fix instead of leaving a job queued that Slurm would never start.
 
@@ -128,8 +135,10 @@ Before anything is submitted (by `submit`, `terminal`, `jupyter`, `exec` or `set
 These work for any of your jobs, including ones another tool submitted with `sbatch`:
 
 - `cluster logs JOBID` prints the job's state, how long ago it last wrote output, its progress, and its last lines. `-f` follows the output until the job ends, then prints how it ended and exits non-zero if it failed. Without a JOBID it picks your newest job (matching `--name`).
-- `cluster wait JOBID...` (or `--name GLOB`) blocks until the jobs end, prints each one's state, exit code and run time from Slurm's accounting, and exits 1 if any failed (2 on `--timeout`). `--notify` adds a desktop notification.
+- `cluster wait JOBID...` (or `--name GLOB`) blocks until the jobs end and prints each one's state, exit code and run time. `--notify` adds a desktop notification.
 - `cluster status` shows, for running jobs, when they last wrote output and their progress. `--since 1d` adds jobs that ended in that window, with exit code, run time against the limit, CPU efficiency and peak memory where the cluster records it.
+
+**How a job ended.** `cluster` asks Slurm's accounting first and then Slurm's controller, which remembers a job for a few minutes after its end. On a cluster without accounting that would be all, so each job from `submit` also records its exit code and run time in `~/.cluster/jobs/` on the cluster as its last step. A job that is killed (cancelled, out of time or out of memory) usually can't write that record. If Slurm has forgotten it too, its state is `UNKNOWN`, which never counts as a success. A job array counts as finished only when the accounting lists it; elsewhere, wait for its tasks one by one (`cluster wait 123_1 123_2`).
 
 **Progress.** If a job prints lines like `##progress 250/3733`, `[250/3733] ...` or tqdm's `250/3733 [`, the latest one gives a done/total count, a rate, and an estimated finish checked against the time limit: `250/3733 · 41 min left · limit OK` or `ETA past limit`. Only these forms count, so a date like 10/19 is never read as progress.
 
@@ -140,6 +149,19 @@ These work for any of your jobs, including ones another tool submitted with `sba
 ## Scripts and agents
 
 `status`, `info`, `ps`, `logs`, `wait` and `submit` take `--json`, with stable field names. With `-f`, `logs` and `submit` emit one JSON object per line. Without a terminal, nothing prompts. `init --yes` accepts the detected values, `setup --yes` installs tmux, node terminals point to `exec`/`submit`, and a Jupyter session stops on an interrupt instead of asking.
+
+`submit`, `wait` and `logs -f` say in their exit code what happened:
+
+| Code | Meaning |
+|---|---|
+| 0 | Every job succeeded (with `--detach`: the job was submitted) |
+| 1 | Any other error, including a failed copy of the results |
+| 2 | `wait --timeout` ran out |
+| 3 | Refused by a usage rule, or no partition for the request; nothing ran |
+| 4 | The cluster couldn't be reached; nothing was submitted |
+| 5 | Unknown how the job ended, or whether it was submitted (look with `cluster status` before submitting again) |
+| 6 | The job failed, timed out or was cancelled; its own exit code is in `--json` |
+| 130 | Interrupted; the job keeps running |
 
 ## Sessions and network drops
 
@@ -242,7 +264,8 @@ On the cluster: Slurm 20.11 or newer for `srun --overlap` (on older versions pas
 ## Development
 
 ```bash
-make test       # go vet + go test -race
+make test                # go vet + go test -race
+tools/cluster-test.sh    # the same tests as a Slurm job on your cluster
 ```
 
 The lifecycle tests run against fake `ssh`, `sbatch`, `squeue`, `srun` and `scancel` scripts (`internal/lifecycle/*_test.go`). They cover normal exit, connection loss and reattach, tmux detach, closing the terminal on a busy and an idle node terminal, a job ending while disconnected, `gc`, a Jupyter tunnel being killed and restored, and Jupyter's kernel checks on Ctrl+C and terminal close. `internal/lifecycle/policy_test.go` covers every usage rule and the partition time-limit check. The job-following code is tested on synthetic `scontrol`, `sacct` and log output: output paths with `%j`/`%x`, step CPU time folded into jobs, the progress forms and ETA, and the time-limit suggestion. The cluster-information code is tested against synthetic `scontrol`/`sacctmgr` output covering idle, busy, down and drained nodes, GPU partitions that require a QOS, partitions you can't use, and QOS limits.

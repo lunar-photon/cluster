@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lunar-photon/cluster/internal/remote"
 	"github.com/lunar-photon/cluster/internal/slurm"
@@ -34,19 +37,77 @@ func (e *Env) checkPartition(ctx context.Context, req slurm.Request) error {
 	case err != nil:
 		return nil
 	case !found && req.Partition != "":
-		return fmt.Errorf("the cluster has no partition %q (cluster info lists them)", req.Partition)
+		return &RefusedError{fmt.Sprintf("the cluster has no partition %q (cluster info lists them)", req.Partition)}
 	case !found:
 		return nil
 	}
 	if want, max := slurm.ParseDuration(req.Time), slurm.ParseDuration(p.MaxTime); want > 0 && max > 0 && want > max {
-		return fmt.Errorf("partition %s allows at most %s per job, but this asks for %s; pass -t %s or less",
-			p.Name, slurm.FormatDuration(max), slurm.FormatDuration(want), slurm.FormatDuration(max))
+		return &RefusedError{fmt.Sprintf("partition %s allows at most %s per job, but this asks for %s; pass -t %s or less",
+			p.Name, slurm.FormatDuration(max), slurm.FormatDuration(want), slurm.FormatDuration(max))}
 	}
 	return nil
 }
 
-// PolicyError is a request the configured usage rules don't allow.
-type PolicyError struct{ Msg string }
+// FitPartition picks the partition for a request by its time limit: the
+// requested one if the time fits there, otherwise the shortest longer one
+// that can start the job now. Partitions in tried are
+// passed over. It refuses when there is none.
+func (e *Env) FitPartition(ctx context.Context, req slurm.Request, tried map[string]bool) (string, error) {
+	if e.R.DryRun || req.Partition == "" || (req.Time == "" && !tried[req.Partition]) {
+		return req.Partition, nil
+	}
+	info, err := e.Slurm.ClusterInfo(ctx)
+	if err != nil {
+		return "", err
+	}
+	return pickPartition(info.Summarize(), req, e.Cfg.EffectivePolicy().Partitions, tried)
+}
+
+func pickPartition(parts []slurm.Summary, req slurm.Request, allowed []string, tried map[string]bool) (string, error) {
+	base, want := req.Partition, slurm.ParseDuration(req.Time)
+	limit := func(s slurm.Summary) time.Duration {
+		if d := slurm.ParseDuration(s.MaxTime); d > 0 {
+			return d
+		}
+		return math.MaxInt64 // unlimited
+	}
+	var longer []slurm.Summary
+	known := false
+	for _, s := range parts {
+		if s.Name == base {
+			known = true
+			if want <= limit(s) && !tried[base] {
+				return base, nil
+			}
+			continue
+		}
+		if s.Allowed && want <= limit(s) && !tried[s.Name] && (s.GPUsTotal > 0) == (req.GPUs > 0) &&
+			(len(allowed) == 0 || containsString(allowed, s.Name)) && s.CanStart(req) {
+			longer = append(longer, s)
+		}
+	}
+	if !known {
+		return base, nil // CheckRequest says what is wrong with it
+	}
+	if len(longer) == 0 {
+		return "", &RefusedError{fmt.Sprintf("no other partition that allows %s can start this job now, and %s doesn't fit it; try later, or split the work into shorter jobs",
+			slurm.FormatDuration(want), base)}
+	}
+	sort.SliceStable(longer, func(i, j int) bool { return limit(longer[i]) < limit(longer[j]) })
+	return longer[0].Name, nil
+}
+
+// RefusedError is a request the cluster has no place for.
+type RefusedError struct{ Msg string }
+
+func (e *RefusedError) Error() string { return e.Msg }
+
+// PolicyError is a request the configured usage rules don't allow. Full
+// means only for now: it would pass once other jobs have ended.
+type PolicyError struct {
+	Msg  string
+	Full bool
+}
 
 func (e *PolicyError) Error() string { return "policy: " + e.Msg }
 
@@ -59,11 +120,11 @@ func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 		return nil
 	}
 	if pol.JobPrefix != "" && !strings.HasPrefix(req.Name, pol.JobPrefix) {
-		return &PolicyError{fmt.Sprintf("job names must start with %q; this one is %q", pol.JobPrefix, req.Name)}
+		return &PolicyError{Msg: fmt.Sprintf("job names must start with %q; this one is %q", pol.JobPrefix, req.Name)}
 	}
-	cpus := max(1, req.CPUs)
+	cpus := max(1, req.CPUs) * max(1, req.Nodes)
 	if pol.MaxCPUs > 0 && cpus > pol.MaxCPUs {
-		return &PolicyError{fmt.Sprintf("at most %d CPUs per job; this asks for %d", pol.MaxCPUs, cpus)}
+		return &PolicyError{Msg: fmt.Sprintf("at most %d CPUs per job; this asks for %d", pol.MaxCPUs, cpus)}
 	}
 	if len(pol.Partitions) > 0 {
 		part := req.Partition
@@ -75,7 +136,7 @@ func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 			part = p
 		}
 		if part != "" && !containsString(pol.Partitions, part) {
-			return &PolicyError{fmt.Sprintf("partition %s isn't allowed (allowed: %s)", part, strings.Join(pol.Partitions, ", "))}
+			return &PolicyError{Msg: fmt.Sprintf("partition %s isn't allowed (allowed: %s)", part, strings.Join(pol.Partitions, ", "))}
 		}
 	}
 	if (pol.MaxJobs == 0 && pol.MaxTotalCPUs == 0) || e.R.DryRun {
@@ -103,11 +164,11 @@ func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 		scope = pol.JobPrefix + "* jobs"
 	}
 	if pol.MaxJobs > 0 && running+pending >= pol.MaxJobs {
-		return &PolicyError{fmt.Sprintf("at most %d %s at once; %d active (%d running, %d pending)",
+		return &PolicyError{Full: true, Msg: fmt.Sprintf("at most %d %s at once; %d active (%d running, %d pending)",
 			pol.MaxJobs, scope, running+pending, running, pending)}
 	}
 	if pol.MaxTotalCPUs > 0 && used+cpus > pol.MaxTotalCPUs {
-		return &PolicyError{fmt.Sprintf("at most %d CPUs across %s; %d in use, this asks for %d",
+		return &PolicyError{Full: cpus <= pol.MaxTotalCPUs, Msg: fmt.Sprintf("at most %d CPUs across %s; %d in use, this asks for %d",
 			pol.MaxTotalCPUs, scope, used, cpus)}
 	}
 	return nil
