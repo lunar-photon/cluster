@@ -19,6 +19,11 @@ func TestCheckPolicy(t *testing.T) {
 	req := func(name, part string, cpus int) slurm.Request {
 		return slurm.Request{Name: name, Slurm: config.Slurm{Partition: part, CPUs: cpus}}
 	}
+	extra := func(args ...string) slurm.Request {
+		r := req("cluster:exec", "batch", 1)
+		r.Extra = args
+		return r
+	}
 	ctx := context.Background()
 	for _, tc := range []struct {
 		pol  config.Policy
@@ -35,6 +40,13 @@ func TestCheckPolicy(t *testing.T) {
 		{config.Policy{MaxTotalCPUs: 6}, req("cluster:exec", "batch", 4), "at most 6 CPUs across jobs; 4 in use, this asks for 4"},
 		// Only jobs with the policy's prefix count: the cluster:* job doesn't.
 		{config.Policy{JobPrefix: "pj_", MaxJobs: 1}, req("pj_exec", "batch", 1), ""},
+		// What --slurm-arg asks for counts too, and an array counts every task.
+		{config.Policy{MaxJobs: 6}, extra("--array=1-5"), ""},
+		{config.Policy{MaxJobs: 6}, extra("--array=1-6"), "1 active (1 running, 0 pending), and this array adds 6"},
+		{config.Policy{Partitions: []string{"batch"}}, extra("--partition=batch,gpu"), "partition gpu isn't allowed"},
+		{config.Policy{MaxCPUs: 4}, extra("--nodes=5"), "this asks for 5"},
+		{config.Policy{MaxCPUs: 4}, extra("--exclusive"), "with --exclusive they can't be counted"},
+		{config.Policy{JobPrefix: "cluster:"}, extra("-J", "other"), `this one is "other"`},
 	} {
 		f.env.Cfg.Policy = &tc.pol
 		err := f.env.CheckPolicy(ctx, tc.req)

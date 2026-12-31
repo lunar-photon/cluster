@@ -264,8 +264,8 @@ func openBrowser(url string) {
 	}
 }
 
-// kernelProbe counts running kernels via the Jupyter API, from the login
-// node. The token arrives on stdin so it never appears in argv, and proxy
+// kernelProbe counts running kernels via the Jupyter API, inside the
+// Jupyter job, so no code runs on the login node. The token arrives on stdin so it never appears in argv, and proxy
 // settings are ignored because the server is on the cluster network.
 const kernelProbe = `import json, sys, urllib.request
 host, port = sys.argv[1], sys.argv[2]
@@ -278,7 +278,8 @@ print(len(json.load(opener.open(req, timeout=10))))
 func (e *Env) kernelCount(sess session.Session) (int, error) {
 	ctx, cancel := timeout(30 * time.Second)
 	defer cancel()
-	out, err := e.R.Output(ctx, remote.Join("python3", "-c", kernelProbe, sess.Node, strconv.Itoa(sess.RemotePort)),
+	out, err := e.R.Output(ctx, remote.Join("srun", "--jobid="+sess.JobID, "--overlap", "--nodes=1", "--ntasks=1", "--quiet",
+		"python3", "-c", kernelProbe, sess.Node, strconv.Itoa(sess.RemotePort)),
 		strings.NewReader(sess.Token+"\n"))
 	if err != nil {
 		return 0, err

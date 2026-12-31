@@ -30,18 +30,28 @@ func (e *Env) checkPartition(ctx context.Context, req slurm.Request) error {
 	if e.R.DryRun {
 		return nil
 	}
-	p, found, err := e.Slurm.PartitionLimits(ctx, req.Partition)
+	ask := req.Ask()
+	for _, part := range strings.Split(ask.Partition, ",") { // Slurm takes a list
+		if err := e.fitsPartition(ctx, part, ask.Time); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Env) fitsPartition(ctx context.Context, part, limit string) error {
+	p, found, err := e.Slurm.PartitionLimits(ctx, part)
 	switch {
 	case errors.Is(err, remote.ErrConnection):
 		return err
 	case err != nil:
 		return nil
-	case !found && req.Partition != "":
-		return &RefusedError{fmt.Sprintf("the cluster has no partition %q (cluster info lists them)", req.Partition)}
+	case !found && part != "":
+		return &RefusedError{fmt.Sprintf("the cluster has no partition %q (cluster info lists them)", part)}
 	case !found:
 		return nil
 	}
-	if want, max := slurm.ParseDuration(req.Time), slurm.ParseDuration(p.MaxTime); want > 0 && max > 0 && want > max {
+	if want, max := slurm.ParseDuration(limit), slurm.ParseDuration(p.MaxTime); want > 0 && max > 0 && want > max {
 		return &RefusedError{fmt.Sprintf("partition %s allows at most %s per job, but this asks for %s; pass -t %s or less",
 			p.Name, slurm.FormatDuration(max), slurm.FormatDuration(want), slurm.FormatDuration(max))}
 	}
@@ -53,6 +63,7 @@ func (e *Env) checkPartition(ctx context.Context, req slurm.Request) error {
 // that can start the job now. Partitions in tried are
 // passed over. It refuses when there is none.
 func (e *Env) FitPartition(ctx context.Context, req slurm.Request, tried map[string]bool) (string, error) {
+	req.Time = req.Ask().Time
 	if e.R.DryRun || req.Partition == "" || (req.Time == "" && !tried[req.Partition]) {
 		return req.Partition, nil
 	}
@@ -119,15 +130,19 @@ func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 	if pol.Empty() {
 		return nil
 	}
-	if pol.JobPrefix != "" && !strings.HasPrefix(req.Name, pol.JobPrefix) {
-		return &PolicyError{Msg: fmt.Sprintf("job names must start with %q; this one is %q", pol.JobPrefix, req.Name)}
+	ask := req.Ask()
+	if ask.Uncounted != "" && (pol.MaxCPUs > 0 || pol.MaxTotalCPUs > 0) {
+		return &PolicyError{Msg: fmt.Sprintf("CPUs are limited here, and with %s they can't be counted beforehand; use -c and -N", ask.Uncounted)}
 	}
-	cpus := max(1, req.CPUs) * max(1, req.Nodes)
+	if pol.JobPrefix != "" && !strings.HasPrefix(ask.Name, pol.JobPrefix) {
+		return &PolicyError{Msg: fmt.Sprintf("job names must start with %q; this one is %q", pol.JobPrefix, ask.Name)}
+	}
+	cpus := ask.CPUs
 	if pol.MaxCPUs > 0 && cpus > pol.MaxCPUs {
 		return &PolicyError{Msg: fmt.Sprintf("at most %d CPUs per job; this asks for %d", pol.MaxCPUs, cpus)}
 	}
 	if len(pol.Partitions) > 0 {
-		part := req.Partition
+		part := ask.Partition
 		if part == "" && !e.R.DryRun {
 			p, err := e.Slurm.DefaultPartition(ctx)
 			if err != nil {
@@ -135,8 +150,10 @@ func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 			}
 			part = p
 		}
-		if part != "" && !containsString(pol.Partitions, part) {
-			return &PolicyError{Msg: fmt.Sprintf("partition %s isn't allowed (allowed: %s)", part, strings.Join(pol.Partitions, ", "))}
+		for _, p := range strings.Split(part, ",") {
+			if p != "" && !containsString(pol.Partitions, p) {
+				return &PolicyError{Msg: fmt.Sprintf("partition %s isn't allowed (allowed: %s)", p, strings.Join(pol.Partitions, ", "))}
+			}
 		}
 	}
 	if (pol.MaxJobs == 0 && pol.MaxTotalCPUs == 0) || e.R.DryRun {
@@ -152,21 +169,26 @@ func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 			continue
 		}
 		if j.State == "PENDING" {
-			pending++
+			pending += j.Tasks()
 		} else {
-			running++
+			running += j.Tasks()
 		}
 		n, _ := strconv.Atoi(j.CPUs)
-		used += n
+		used += n * j.Tasks()
 	}
 	scope := "jobs"
 	if pol.JobPrefix != "" {
 		scope = pol.JobPrefix + "* jobs"
 	}
-	if pol.MaxJobs > 0 && running+pending >= pol.MaxJobs {
-		return &PolicyError{Full: true, Msg: fmt.Sprintf("at most %d %s at once; %d active (%d running, %d pending)",
-			pol.MaxJobs, scope, running+pending, running, pending)}
+	if pol.MaxJobs > 0 && running+pending+ask.Jobs > pol.MaxJobs {
+		array := ""
+		if ask.Jobs > 1 {
+			array = fmt.Sprintf(", and this array adds %d", ask.Jobs)
+		}
+		return &PolicyError{Full: ask.Jobs <= pol.MaxJobs, Msg: fmt.Sprintf("at most %d %s at once; %d active (%d running, %d pending)%s",
+			pol.MaxJobs, scope, running+pending, running, pending, array)}
 	}
+	cpus *= ask.Jobs
 	if pol.MaxTotalCPUs > 0 && used+cpus > pol.MaxTotalCPUs {
 		return &PolicyError{Full: cpus <= pol.MaxTotalCPUs, Msg: fmt.Sprintf("at most %d CPUs across %s; %d in use, this asks for %d",
 			pol.MaxTotalCPUs, scope, used, cpus)}

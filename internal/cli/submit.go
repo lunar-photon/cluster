@@ -427,6 +427,8 @@ Exit codes:
 				return fmt.Errorf("--push and --no-sync contradict each other")
 			case maxPending > 0 && !fit:
 				return fmt.Errorf("--max-pending needs --fit-partition")
+			case fit && req.Ask().Partition != req.Partition:
+				return fmt.Errorf("with --fit-partition, give the partition with -p, not --slurm-arg")
 			case maxPending > 0 && detach:
 				return fmt.Errorf("--max-pending has to watch the job, so it can't go with --detach")
 			}

@@ -63,6 +63,7 @@ for id in "$@"; do rm -f "$FAKE/job_$id"; echo "$id" >> "$FAKE/cancelled"; done
 // srun pops its exit status from $FAKE/srun_codes, one per attach.
 const fakeSrun = `#!/usr/bin/env bash
 if [[ "$*" == *list-panes* ]]; then cat "$FAKE/panes" 2>/dev/null; exit 0; fi
+if [[ "$*" == *api/kernels* ]]; then while [[ "$1" == -* ]]; do shift; done; exec "$@"; fi
 echo "$*" >> "$FAKE/srun_calls"
 code=$(head -n1 "$FAKE/srun_codes"); sed -i 1d "$FAKE/srun_codes"
 if [[ "$code" == hup ]]; then touch "$FAKE/attached"; exec sleep 30; fi # like real ssh: does not exit when the terminal closes

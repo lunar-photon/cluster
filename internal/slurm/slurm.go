@@ -115,9 +115,10 @@ var squeueFormat = strings.Join([]string{"%i", "%P", "%j", "%u", "%T", "%M", "%l
 
 // Jobs lists the current user's jobs. With ids, it lists only those jobs.
 func (c *Client) Jobs(ctx context.Context, ids ...string) ([]Job, error) {
-	cmd := "squeue --noheader -u \"$USER\" -o " + remote.Quote(squeueFormat)
+	// BITSTR_LEN=0: array task lists in full, not cut to 64 characters.
+	cmd := "SLURM_BITSTR_LEN=0 squeue --noheader -u \"$USER\" -o " + remote.Quote(squeueFormat)
 	if len(ids) > 0 {
-		cmd = "squeue --noheader --jobs=" + remote.Quote(strings.Join(ids, ",")) + " -o " + remote.Quote(squeueFormat)
+		cmd = "SLURM_BITSTR_LEN=0 squeue --noheader --jobs=" + remote.Quote(strings.Join(ids, ",")) + " -o " + remote.Quote(squeueFormat)
 	}
 	out, err := c.R.Output(ctx, cmd, nil)
 	if err != nil {

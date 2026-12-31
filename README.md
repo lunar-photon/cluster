@@ -251,7 +251,7 @@ max_cpus       = 8              # per job
 max_total_cpus = 24             # across active jobs (with this prefix)
 ```
 
-Every command that submits work checks the rules first and refuses with a message naming the rule, e.g. `policy: at most 3 proj_* jobs at once; 3 active (2 running, 1 pending)`. A `[policy]` in your own config applies everywhere. `cluster info` and the dashboard's Cluster tab show the rules in force and where they come from, so they're visible before anything is submitted. Jobs submitted by other tools don't go through these checks.
+Every command that submits work checks the rules first and refuses with a message naming the rule, e.g. `policy: at most 3 proj_* jobs at once; 3 active (2 running, 1 pending)`. A `[policy]` in your own config applies everywhere. `cluster info` and the dashboard's Cluster tab show the rules in force and where they come from, so they're visible before anything is submitted. Options passed with `--slurm-arg` are checked as well, and a job array counts as one job per task. Where CPUs are limited, options whose cores can't be counted beforehand, such as `--exclusive`, are refused. Jobs submitted by other tools don't go through these checks, though they count towards `max_jobs`.
 
 **Job names.** Every job `cluster` submits carries a Slurm comment marking it as such, and `cluster gc` finds leftovers by that comment. So a project prefix shared with jobs from other tools never makes those jobs look like leftovers.
 
