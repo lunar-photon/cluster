@@ -24,6 +24,7 @@ func TestCheckPolicy(t *testing.T) {
 		r.Extra = args
 		return r
 	}
+	over := func(r slurm.Request) slurm.Request { r.OverLimit = true; return r }
 	ctx := context.Background()
 	for _, tc := range []struct {
 		pol  config.Policy
@@ -32,13 +33,23 @@ func TestCheckPolicy(t *testing.T) {
 	}{
 		{config.Policy{}, req("anything", "x", 60), ""},
 		// The defaults, which count all the user's jobs (here 4 CPUs, 8G).
-		{config.Policy{}, req("anything", "x", 61), "at most 64 CPUs across all your jobs (the default limit); 4 in use or queued, this asks for 61"},
+		{config.Policy{}, req("anything", "x", 61), "at most 64 CPUs across all your jobs (the default limit; --over-limit lets one job exceed it); 4 in use or queued, this asks for 61"},
 		{config.Policy{JobPrefix: "any"}, req("anything", "x", 61), "at most 64 CPUs across all your jobs"},
 		{config.Policy{MaxTotalCPUs: -1}, req("anything", "x", 500), ""},
-		{config.Policy{}, extra("--mem=248G"), ""},
-		{config.Policy{}, extra("--mem=249G"), "at most 256G of memory across all your jobs (the default limit); 8G in use or queued, this asks for 249G"},
+		{config.Policy{}, extra("--mem=16G"), ""},
+		{config.Policy{}, extra("--mem=17G"), "at most 16G of memory per job (the default limit; --over-limit lets one job exceed it); this asks for 17G"},
+		{config.Policy{}, extra("--mem=9G", "--nodes=2"), "this asks for 18G"},
+		{config.Policy{MaxMem: 20 << 10}, extra("--mem=21G"), "at most 20G of memory per job; this asks for 21G"},
+		{config.Policy{MaxMem: 20 << 10}, over(extra("--mem=21G")), "at most 20G of memory per job;"},
+		{config.Policy{MaxMem: -1}, extra("--mem=56G"), ""},
+		{config.Policy{MaxMem: -1}, extra("--mem=57G"), "at most 64G of memory across all your jobs (the default limit; --over-limit lets one job exceed it); 8G in use or queued, this asks for 57G"},
 		{config.Policy{}, extra("--mem=0"), "can't be counted"},
-		{config.Policy{MaxTotalMem: -1}, extra("--mem=0"), ""},
+		// --over-limit passes the defaults, not a rule somebody set.
+		{config.Policy{}, over(extra("--mem=500G", "--gres=gpu:2")), ""},
+		{config.Policy{}, over(extra("--mem=0", "--exclusive")), ""},
+		{config.Policy{MaxTotalMem: 100 << 10}, over(extra("--mem=500G")), "at most 100G of memory across jobs;"},
+		{config.Policy{MaxJobs: 1}, over(extra("--mem=500G")), "at most 1 jobs at once"},
+		{config.Policy{MaxMem: -1, MaxTotalMem: -1}, extra("--mem=0"), ""},
 		{config.Policy{}, extra("--gres=gpu:1"), ""},
 		{config.Policy{}, extra("--gres=gpu:1", "--array=1-2"), "at most 1 GPU(s) across all your jobs"},
 		{config.Policy{MaxTotalGPUs: 2}, extra("--gres=gpu:3"), "at most 2 GPU(s) across jobs; 0 in use or queued, this asks for 3"},

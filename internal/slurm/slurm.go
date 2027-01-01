@@ -23,6 +23,8 @@ type Request struct {
 	Name string
 	// Nodes is how many nodes to ask for, each with CPUs cores; 0 leaves it out.
 	Nodes int
+	// OverLimit lets this job exceed config.DefaultPolicy.
+	OverLimit bool
 	// NoMarker leaves out the --comment marker (for tests of the flag set).
 	NoMarker bool
 }

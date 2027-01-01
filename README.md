@@ -248,6 +248,7 @@ job_prefix     = "proj_"        # every job name must start with this
 partitions     = ["batch", "short"]
 max_jobs       = 3              # active jobs at once (with this prefix)
 max_cpus       = 8              # per job
+max_mem        = "32G"          # per job
 max_total_cpus = 24             # across active jobs (with this prefix)
 max_total_mem  = "100G"         # likewise
 max_total_gpus = 1              # likewise
@@ -255,7 +256,7 @@ max_total_gpus = 1              # likewise
 
 Every command that submits work checks the rules first and refuses with a message naming the rule, e.g. `policy: at most 3 proj_* jobs at once; 3 active (2 running, 1 pending)`. A `[policy]` in your own config applies everywhere. `cluster info` and the dashboard's Cluster tab show the rules in force and where they come from, so they're visible before anything is submitted. Options passed with `--slurm-arg` are checked as well, and a job array counts as one job per task. Where CPUs or GPUs are limited, options whose cores or GPUs can't be counted beforehand, such as `--exclusive`, are refused. Jobs submitted by other tools don't go through these checks, though they count towards the limits.
 
-**Default limits.** Without any `[policy]`, all your running and queued jobs together may take at most 64 CPUs, 256 GB of memory and 1 GPU, so that nobody takes an unfair share of a shared cluster by accident. Jobs submitted with other tools count too. To change a limit, set `max_total_cpus`, `max_total_mem` or `max_total_gpus` in your own config or a project's `.cluster.toml`; `-1` removes it. A request without `-m` counts with the memory the cluster gives such jobs. A request for all of a node's memory (`-m 0`) is refused, because it can't be counted beforehand.
+**Default limits.** Without any `[policy]`, a job may take at most 16 GB of memory, and all your running and queued jobs together at most 64 CPUs, 64 GB of memory and 1 GPU, so that nobody takes an unfair share of a shared cluster by accident. Jobs submitted with other tools count too. The limits are meant for everyday jobs. For a rare bigger one, `--over-limit` lets that one job exceed them (with `submit`, `exec`, `terminal` and `jupyter`), and it then counts towards the limits for the jobs after it. To change a limit for good, set `max_mem`, `max_total_cpus`, `max_total_mem` or `max_total_gpus` in your own config or a project's `.cluster.toml`; `-1` removes it. A limit you set yourself is firm, and `--over-limit` does not pass it. A request without `-m` counts towards the total with the memory the cluster gives such jobs. A request for all of a node's memory (`-m 0`) is refused, because it can't be counted beforehand.
 
 **Job names.** Every job `cluster` submits carries a Slurm comment marking it as such, and `cluster gc` finds leftovers by that comment. So a project prefix shared with jobs from other tools never makes those jobs look like leftovers.
 

@@ -96,6 +96,7 @@ type slurmFlags struct {
 	time      string
 	gpus      int
 	extra     []string
+	overLimit bool
 }
 
 func (f *slurmFlags) register(cmd *cobra.Command) {
@@ -110,6 +111,7 @@ func (f *slurmFlags) register(cmd *cobra.Command) {
 	fl.StringVarP(&f.time, "time", "t", "", "walltime, e.g. 04:00:00")
 	fl.IntVar(&f.gpus, "gpus", 0, "number of GPUs")
 	fl.StringArrayVar(&f.extra, "slurm-arg", nil, "extra sbatch/srun argument (repeatable)")
+	fl.BoolVar(&f.overLimit, "over-limit", false, "let this job exceed the default limits on CPUs, memory and GPUs; rules set in a [policy] still hold")
 }
 
 // request resolves profile + flag overrides into a Slurm request.
@@ -131,7 +133,7 @@ func (f *slurmFlags) request(cfg config.Config, fallbackProfile string) (slurm.R
 	if name == "" {
 		name = cfg.DefaultProfile
 	}
-	req := slurm.Request{Slurm: base.Merge(config.Slurm{
+	req := slurm.Request{OverLimit: f.overLimit, Slurm: base.Merge(config.Slurm{
 		Partition: f.partition, Account: f.account, QOS: f.qos,
 		CPUs: f.cpus, Mem: f.mem, Time: f.time, GPUs: f.gpus, Extra: f.extra,
 	})}

@@ -129,11 +129,23 @@ func (e *PolicyError) Error() string { return "policy: " + e.Msg }
 func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 	pol := e.Cfg.EffectivePolicy()
 	set := e.Cfg.SetPolicy()
+	if req.OverLimit {
+		pol = set
+	}
 	ask := req.Ask()
 	if ask.Uncounted != "" && (pol.MaxCPUs > 0 || pol.MaxTotalCPUs > 0 || pol.MaxTotalGPUs > 0) {
 		return &PolicyError{Msg: fmt.Sprintf("CPUs and GPUs are limited here, and with %s they can't be counted beforehand; use -c, -N and --gpus", ask.Uncounted)}
 	}
-	if ask.MemMB < 0 && pol.MaxTotalMem > 0 {
+	const overHint = " (the default limit; --over-limit lets one job exceed it)"
+	// Without -m the cluster decides the memory; that counts towards the total.
+	if pol.MaxMem > 0 && ask.MemMB > int(pol.MaxMem) {
+		hint := ""
+		if set.MaxMem == 0 {
+			hint = overHint
+		}
+		return &PolicyError{Msg: fmt.Sprintf("at most %s of memory per job%s; this asks for %s", pol.MaxMem, hint, config.Mem(ask.MemMB))}
+	}
+	if ask.MemMB < 0 && (pol.MaxMem > 0 || pol.MaxTotalMem > 0) {
 		return &PolicyError{Msg: "memory is limited here, and this request's can't be counted (0 means all of a node's); give an amount, such as -m 16G"}
 	}
 	if pol.JobPrefix != "" && !strings.HasPrefix(ask.Name, pol.JobPrefix) {
@@ -237,7 +249,7 @@ func (e *Env) CheckPolicy(ctx context.Context, req slurm.Request) error {
 		if t.limit > 0 && asks > 0 && used+asks > t.limit {
 			hint := ""
 			if t.isDefault {
-				hint = " (the default limit)"
+				hint = overHint
 			}
 			return &PolicyError{Full: asks <= t.limit, Msg: fmt.Sprintf("at most %s %s across %s%s; %s in use or queued, this asks for %s",
 				t.show(t.limit), t.what, over, hint, t.show(used), t.show(asks))}

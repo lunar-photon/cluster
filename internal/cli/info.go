@@ -143,6 +143,7 @@ type policyJSON struct {
 	Partitions   []string `json:"partitions,omitempty"`
 	MaxJobs      int      `json:"max_jobs,omitempty"`
 	MaxCPUs      int      `json:"max_cpus_per_job,omitempty"`
+	MaxMem       string   `json:"max_mem_per_job,omitempty"`
 	MaxTotalCPUs int      `json:"max_total_cpus,omitempty"`
 	MaxTotalMem  string   `json:"max_total_mem,omitempty"`
 	MaxTotalGPUs int      `json:"max_total_gpus,omitempty"`
@@ -164,7 +165,7 @@ func clusterJSON(cfg config.Config, info *slurm.Info) clusterInfoJSON {
 	if pol := cfg.EffectivePolicy(); !pol.Empty() {
 		j.Policy = &policyJSON{Source: cfg.PolicySource(), JobPrefix: pol.JobPrefix, Partitions: pol.Partitions,
 			MaxJobs: pol.MaxJobs, MaxCPUs: pol.MaxCPUs, MaxTotalCPUs: pol.MaxTotalCPUs,
-			MaxTotalMem: pol.MaxTotalMem.String(), MaxTotalGPUs: pol.MaxTotalGPUs, Rules: pol.Lines()}
+			MaxMem: pol.MaxMem.String(), MaxTotalMem: pol.MaxTotalMem.String(), MaxTotalGPUs: pol.MaxTotalGPUs, Rules: pol.Lines()}
 	}
 	usage := info.Usage()
 	seenA, seenQ := map[string]bool{}, map[string]bool{}

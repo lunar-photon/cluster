@@ -26,6 +26,8 @@ type Policy struct {
 	MaxJobs int `toml:"max_jobs,omitempty,omitzero"`
 	// MaxCPUs per job.
 	MaxCPUs int `toml:"max_cpus,omitempty,omitzero"`
+	// MaxMem per job, over all its nodes.
+	MaxMem Mem `toml:"max_mem,omitempty,omitzero"`
 	// MaxTotalCPUs across the counted active jobs, including the new one.
 	MaxTotalCPUs int `toml:"max_total_cpus,omitempty,omitzero"`
 	// MaxTotalMem and MaxTotalGPUs, likewise.
@@ -35,8 +37,9 @@ type Policy struct {
 
 // DefaultPolicy applies where neither the user's config nor the project
 // sets a rule, so that nobody takes an unfair share of a cluster without
-// having decided to. In a config, -1 removes a limit.
-var DefaultPolicy = Policy{MaxTotalCPUs: 64, MaxTotalMem: 256 << 10, MaxTotalGPUs: 1}
+// having decided to. They fit everyday jobs; --over-limit lets one job past
+// them, but not past a rule somebody set. In a config, -1 removes a limit.
+var DefaultPolicy = Policy{MaxMem: 16 << 10, MaxTotalCPUs: 64, MaxTotalMem: 64 << 10, MaxTotalGPUs: 1}
 
 // value is the policy, or no rules when it isn't set.
 func (p *Policy) value() Policy {
@@ -49,7 +52,7 @@ func (p *Policy) value() Policy {
 // Empty reports whether the policy sets no rules.
 func (p Policy) Empty() bool {
 	return p.JobPrefix == "" && len(p.Partitions) == 0 && p.MaxJobs == 0 && p.MaxCPUs == 0 && p.MaxTotalCPUs == 0 &&
-		p.MaxTotalMem == 0 && p.MaxTotalGPUs == 0
+		p.MaxMem == 0 && p.MaxTotalMem == 0 && p.MaxTotalGPUs == 0
 }
 
 // merge returns p with every rule other sets taking its place.
@@ -65,6 +68,9 @@ func (p Policy) merge(other Policy) Policy {
 	}
 	if other.MaxCPUs != 0 {
 		p.MaxCPUs = other.MaxCPUs
+	}
+	if other.MaxMem != 0 {
+		p.MaxMem = other.MaxMem
 	}
 	if other.MaxTotalCPUs != 0 {
 		p.MaxTotalCPUs = other.MaxTotalCPUs
@@ -92,6 +98,9 @@ func (p Policy) Lines() []string {
 	}
 	if p.MaxCPUs > 0 {
 		out = append(out, fmt.Sprintf("at most %d CPUs per job", p.MaxCPUs))
+	}
+	if p.MaxMem > 0 {
+		out = append(out, fmt.Sprintf("at most %s of memory per job", p.MaxMem))
 	}
 	if p.MaxTotalCPUs > 0 {
 		out = append(out, fmt.Sprintf("at most %d CPUs across all running and queued jobs", p.MaxTotalCPUs))
@@ -163,7 +172,7 @@ func (c Config) PolicySource() string {
 	if c.Project != nil && !c.Project.Policy.Empty() {
 		from = append(from, ShortPath(c.Project.Path))
 	}
-	if p := c.SetPolicy(); p.MaxTotalCPUs == 0 || p.MaxTotalMem == 0 || p.MaxTotalGPUs == 0 {
+	if p := c.SetPolicy(); p.MaxMem == 0 || p.MaxTotalCPUs == 0 || p.MaxTotalMem == 0 || p.MaxTotalGPUs == 0 {
 		from = append(from, "defaults")
 	}
 	return strings.Join(from, ", ")
