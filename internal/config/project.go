@@ -28,7 +28,15 @@ type Policy struct {
 	MaxCPUs int `toml:"max_cpus,omitempty,omitzero"`
 	// MaxTotalCPUs across the counted active jobs, including the new one.
 	MaxTotalCPUs int `toml:"max_total_cpus,omitempty,omitzero"`
+	// MaxTotalMem and MaxTotalGPUs, likewise.
+	MaxTotalMem  Mem `toml:"max_total_mem,omitempty,omitzero"`
+	MaxTotalGPUs int `toml:"max_total_gpus,omitempty,omitzero"`
 }
+
+// DefaultPolicy applies where neither the user's config nor the project
+// sets a rule, so that nobody takes an unfair share of a cluster without
+// having decided to. In a config, -1 removes a limit.
+var DefaultPolicy = Policy{MaxTotalCPUs: 64, MaxTotalMem: 256 << 10, MaxTotalGPUs: 1}
 
 // value is the policy, or no rules when it isn't set.
 func (p *Policy) value() Policy {
@@ -40,7 +48,8 @@ func (p *Policy) value() Policy {
 
 // Empty reports whether the policy sets no rules.
 func (p Policy) Empty() bool {
-	return p.JobPrefix == "" && len(p.Partitions) == 0 && p.MaxJobs == 0 && p.MaxCPUs == 0 && p.MaxTotalCPUs == 0
+	return p.JobPrefix == "" && len(p.Partitions) == 0 && p.MaxJobs == 0 && p.MaxCPUs == 0 && p.MaxTotalCPUs == 0 &&
+		p.MaxTotalMem == 0 && p.MaxTotalGPUs == 0
 }
 
 // merge returns p with every rule other sets taking its place.
@@ -59,6 +68,12 @@ func (p Policy) merge(other Policy) Policy {
 	}
 	if other.MaxTotalCPUs != 0 {
 		p.MaxTotalCPUs = other.MaxTotalCPUs
+	}
+	if other.MaxTotalMem != 0 {
+		p.MaxTotalMem = other.MaxTotalMem
+	}
+	if other.MaxTotalGPUs != 0 {
+		p.MaxTotalGPUs = other.MaxTotalGPUs
 	}
 	return p
 }
@@ -79,7 +94,13 @@ func (p Policy) Lines() []string {
 		out = append(out, fmt.Sprintf("at most %d CPUs per job", p.MaxCPUs))
 	}
 	if p.MaxTotalCPUs > 0 {
-		out = append(out, fmt.Sprintf("at most %d CPUs across running and queued jobs", p.MaxTotalCPUs))
+		out = append(out, fmt.Sprintf("at most %d CPUs across all running and queued jobs", p.MaxTotalCPUs))
+	}
+	if p.MaxTotalMem > 0 {
+		out = append(out, fmt.Sprintf("at most %s of memory across them", p.MaxTotalMem))
+	}
+	if p.MaxTotalGPUs > 0 {
+		out = append(out, fmt.Sprintf("at most %d GPU(s) across them", p.MaxTotalGPUs))
 	}
 	return out
 }
@@ -129,8 +150,27 @@ func FindProject(dir string) (*Project, error) {
 	}
 }
 
-// EffectivePolicy is the user's [policy] with the project's rules on top.
-func (c Config) EffectivePolicy() Policy {
+// EffectivePolicy is DefaultPolicy, with the user's [policy] and then the
+// project's rules on top.
+func (c Config) EffectivePolicy() Policy { return DefaultPolicy.merge(c.SetPolicy()) }
+
+// PolicySource names where the effective rules come from.
+func (c Config) PolicySource() string {
+	var from []string
+	if c.Policy != nil && !c.Policy.Empty() {
+		from = append(from, "your config")
+	}
+	if c.Project != nil && !c.Project.Policy.Empty() {
+		from = append(from, ShortPath(c.Project.Path))
+	}
+	if p := c.SetPolicy(); p.MaxTotalCPUs == 0 || p.MaxTotalMem == 0 || p.MaxTotalGPUs == 0 {
+		from = append(from, "defaults")
+	}
+	return strings.Join(from, ", ")
+}
+
+// SetPolicy is the rules somebody wrote down, without the defaults.
+func (c Config) SetPolicy() Policy {
 	p := c.Policy.value()
 	if c.Project != nil {
 		p = p.merge(c.Project.Policy)

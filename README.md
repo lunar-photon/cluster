@@ -126,7 +126,7 @@ Ctrl+C stops following; the job keeps running. `--detach` returns right after su
 
 **Variables and nodes.** Variables set on your computer don't reach the job, so pass them with `--env NAME=VALUE` (repeatable). `-N 2` asks for two nodes, each with the `-c` cores and one task. The command itself runs on the first node, and `srun` inside it starts a task on each.
 
-**When there is no room.** With `--wait-slot`, `submit` waits for a free slot when `max_jobs` or `max_total_cpus` is reached. Several `submit` commands on one computer take turns, so two of them can't take the same slot. With `--fit-partition`, a time limit too long for the partition moves the job to the shortest longer partition that has the cores, memory and GPUs free now, and the job is refused if there is none. Other people's waiting jobs can still go first there. `--max-pending 2m` therefore moves a job that is still pending after two minutes to the next partition that fits, and back to the first one if none is left and the time limit fits it.
+**When there is no room.** With `--wait-slot`, `submit` waits for a free slot when `max_jobs` or one of the `max_total_*` limits is reached. Several `submit` commands on one computer take turns, so two of them can't take the same slot. With `--fit-partition`, a time limit too long for the partition moves the job to the shortest longer partition that has the cores, memory and GPUs free now, and the job is refused if there is none. Other people's waiting jobs can still go first there. `--max-pending 2m` therefore moves a job that is still pending after two minutes to the next partition that fits, and back to the first one if none is left and the time limit fits it.
 
 Before anything is submitted (by `submit`, `terminal`, `jupyter`, `exec` or `setup`), the request is checked against its partition. A time limit longer than the partition allows, or a partition that doesn't exist, is refused with the fix instead of leaving a job queued that Slurm would never start.
 
@@ -249,9 +249,13 @@ partitions     = ["batch", "short"]
 max_jobs       = 3              # active jobs at once (with this prefix)
 max_cpus       = 8              # per job
 max_total_cpus = 24             # across active jobs (with this prefix)
+max_total_mem  = "100G"         # likewise
+max_total_gpus = 1              # likewise
 ```
 
-Every command that submits work checks the rules first and refuses with a message naming the rule, e.g. `policy: at most 3 proj_* jobs at once; 3 active (2 running, 1 pending)`. A `[policy]` in your own config applies everywhere. `cluster info` and the dashboard's Cluster tab show the rules in force and where they come from, so they're visible before anything is submitted. Options passed with `--slurm-arg` are checked as well, and a job array counts as one job per task. Where CPUs are limited, options whose cores can't be counted beforehand, such as `--exclusive`, are refused. Jobs submitted by other tools don't go through these checks, though they count towards `max_jobs`.
+Every command that submits work checks the rules first and refuses with a message naming the rule, e.g. `policy: at most 3 proj_* jobs at once; 3 active (2 running, 1 pending)`. A `[policy]` in your own config applies everywhere. `cluster info` and the dashboard's Cluster tab show the rules in force and where they come from, so they're visible before anything is submitted. Options passed with `--slurm-arg` are checked as well, and a job array counts as one job per task. Where CPUs or GPUs are limited, options whose cores or GPUs can't be counted beforehand, such as `--exclusive`, are refused. Jobs submitted by other tools don't go through these checks, though they count towards the limits.
+
+**Default limits.** Without any `[policy]`, all your running and queued jobs together may take at most 64 CPUs, 256 GB of memory and 1 GPU, so that nobody takes an unfair share of a shared cluster by accident. Jobs submitted with other tools count too. To change a limit, set `max_total_cpus`, `max_total_mem` or `max_total_gpus` in your own config or a project's `.cluster.toml`; `-1` removes it. A request without `-m` counts with the memory the cluster gives such jobs. A request for all of a node's memory (`-m 0`) is refused, because it can't be counted beforehand.
 
 **Job names.** Every job `cluster` submits carries a Slurm comment marking it as such, and `cluster gc` finds leftovers by that comment. So a project prefix shared with jobs from other tools never makes those jobs look like leftovers.
 

@@ -34,6 +34,8 @@ remote_path = "projects/pj"
 job_prefix = "pj_"
 partitions = ["batch", "short"]
 max_jobs = 3
+max_total_mem = "1T"
+max_total_gpus = -1
 [slurm]
 cpus = 2
 [sync]
@@ -54,6 +56,12 @@ exclude = ["data/"]
 	pol := c.EffectivePolicy()
 	if pol.JobPrefix != "pj_" || pol.MaxJobs != 3 || pol.MaxCPUs != 16 || len(pol.Partitions) != 2 {
 		t.Errorf("policy merges user and project rules: %+v", pol)
+	}
+	if pol.MaxTotalCPUs != 64 || pol.MaxTotalMem != 1<<20 || pol.MaxTotalGPUs != -1 {
+		t.Errorf("defaults fill only what nobody set: %+v", pol)
+	}
+	if got := c.PolicySource(); !strings.HasPrefix(got, "your config, ") || !strings.HasSuffix(got, ProjectFile+", defaults") {
+		t.Errorf("source %q", got)
 	}
 	if got := c.JobName("terminal"); got != "pj_run_terminal" {
 		t.Errorf("job name %q", got)

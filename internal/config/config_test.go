@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func TestParseLegacy(t *testing.T) {
@@ -148,5 +150,19 @@ func TestNoEmptyPolicyTable(t *testing.T) {
 	data, _ = c.Encode()
 	if !strings.Contains(string(data), "[policy]\nmax_jobs = 2") {
 		t.Errorf("a set policy must be written:\n%s", data)
+	}
+}
+
+func TestMemInConfig(t *testing.T) {
+	for in, want := range map[string]Mem{`"256G"`: 256 << 10, `"1t"`: 1 << 20, `"500MB"`: 500, `-1`: -1, `"-1"`: -1, `"256"`: 0, `256`: 0, `"0G"`: 0, `"lots"`: 0} {
+		var p Policy
+		_, err := toml.Decode("max_total_mem = "+in, &p)
+		if p.MaxTotalMem != want || (want == 0) != (err != nil) {
+			t.Errorf("%s: got %d, %v", in, p.MaxTotalMem, err)
+		}
+	}
+	data, err := toml.Marshal(Policy{MaxTotalMem: 256 << 10})
+	if err != nil || string(data) != "max_total_mem = \"256G\"\n" {
+		t.Errorf("written as %q, %v", data, err)
 	}
 }

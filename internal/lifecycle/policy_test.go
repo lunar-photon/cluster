@@ -30,14 +30,25 @@ func TestCheckPolicy(t *testing.T) {
 		req  slurm.Request
 		want string // substring of the refusal; "" means allowed
 	}{
-		{config.Policy{}, req("anything", "x", 64), ""},
+		{config.Policy{}, req("anything", "x", 60), ""},
+		// The defaults, which count all the user's jobs (here 4 CPUs, 8G).
+		{config.Policy{}, req("anything", "x", 61), "at most 64 CPUs across all your jobs (the default limit); 4 in use or queued, this asks for 61"},
+		{config.Policy{JobPrefix: "any"}, req("anything", "x", 61), "at most 64 CPUs across all your jobs"},
+		{config.Policy{MaxTotalCPUs: -1}, req("anything", "x", 500), ""},
+		{config.Policy{}, extra("--mem=248G"), ""},
+		{config.Policy{}, extra("--mem=249G"), "at most 256G of memory across all your jobs (the default limit); 8G in use or queued, this asks for 249G"},
+		{config.Policy{}, extra("--mem=0"), "can't be counted"},
+		{config.Policy{MaxTotalMem: -1}, extra("--mem=0"), ""},
+		{config.Policy{}, extra("--gres=gpu:1"), ""},
+		{config.Policy{}, extra("--gres=gpu:1", "--array=1-2"), "at most 1 GPU(s) across all your jobs"},
+		{config.Policy{MaxTotalGPUs: 2}, extra("--gres=gpu:3"), "at most 2 GPU(s) across jobs; 0 in use or queued, this asks for 3"},
 		{config.Policy{JobPrefix: "pj_"}, req("cluster:exec", "batch", 1), `job names must start with "pj_"`},
 		{config.Policy{MaxCPUs: 2}, req("cluster:exec", "batch", 4), "at most 2 CPUs per job; this asks for 4"},
 		{config.Policy{Partitions: []string{"batch", "short"}}, req("cluster:exec", "gpu", 1), "partition gpu isn't allowed (allowed: batch, short)"},
 		{config.Policy{Partitions: []string{"batch"}}, req("cluster:exec", "batch", 1), ""},
 		{config.Policy{MaxJobs: 1}, req("cluster:exec", "batch", 1), "at most 1 jobs at once; 1 active (1 running, 0 pending)"},
 		{config.Policy{MaxJobs: 2}, req("cluster:exec", "batch", 1), ""},
-		{config.Policy{MaxTotalCPUs: 6}, req("cluster:exec", "batch", 4), "at most 6 CPUs across jobs; 4 in use, this asks for 4"},
+		{config.Policy{MaxTotalCPUs: 6}, req("cluster:exec", "batch", 4), "at most 6 CPUs across jobs; 4 in use or queued, this asks for 4"},
 		// Only jobs with the policy's prefix count: the cluster:* job doesn't.
 		{config.Policy{JobPrefix: "pj_", MaxJobs: 1}, req("pj_exec", "batch", 1), ""},
 		// What --slurm-arg asks for counts too, and an array counts every task.
@@ -130,6 +141,24 @@ func TestPickPartition(t *testing.T) {
 		var refused *RefusedError
 		if got != tc.want || (tc.want == "") != errors.As(err, &refused) {
 			t.Errorf("%+v: got %q, %v", tc, got, err)
+		}
+	}
+}
+
+// A request without -m gets Slurm's default memory, and that counts.
+func TestDefaultMemCounts(t *testing.T) {
+	for _, tc := range []struct{ conf, want string }{
+		{"SelectTypeParameters = CR_CORE_MEMORY\nDefMemPerCPU = 5976\n", "this asks for 358560M"},
+		{"SelectTypeParameters = CR_CORE_MEMORY\nDefMemPerNode = UNLIMITED\n", "without -m this cluster gives a job all"},
+		{"SelectTypeParameters = CR_CORE\n", ""}, // memory isn't reserved there
+	} {
+		f := newFake(t)
+		os.WriteFile(filepath.Join(f.dir, "conf"), []byte(tc.conf), 0o644)
+		os.WriteFile(filepath.Join(f.dir, "bin", "scontrol"), []byte("#!/bin/sh\n"+
+			`if [ "$2" = config ]; then cat "$FAKE/conf"; else echo "PartitionName=x DefMemPerNode=UNLIMITED"; fi`+"\n"), 0o755)
+		err := f.env.CheckPolicy(context.Background(), slurm.Request{Name: "x", Slurm: config.Slurm{Partition: "x", CPUs: 60}})
+		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want %q", tc.conf, err, tc.want)
 		}
 	}
 }

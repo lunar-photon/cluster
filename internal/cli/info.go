@@ -144,18 +144,9 @@ type policyJSON struct {
 	MaxJobs      int      `json:"max_jobs,omitempty"`
 	MaxCPUs      int      `json:"max_cpus_per_job,omitempty"`
 	MaxTotalCPUs int      `json:"max_total_cpus,omitempty"`
+	MaxTotalMem  string   `json:"max_total_mem,omitempty"`
+	MaxTotalGPUs int      `json:"max_total_gpus,omitempty"`
 	Rules        []string `json:"rules"`
-}
-
-// policySource names where the rules come from.
-func policySource(cfg config.Config) string {
-	switch {
-	case cfg.Project != nil && !cfg.Project.Policy.Empty() && cfg.Policy != nil && !cfg.Policy.Empty():
-		return "your config and " + config.ShortPath(cfg.Project.Path)
-	case cfg.Project != nil && !cfg.Project.Policy.Empty():
-		return config.ShortPath(cfg.Project.Path)
-	}
-	return "your config"
 }
 
 type clusterInfoJSON struct {
@@ -171,8 +162,9 @@ type clusterInfoJSON struct {
 func clusterJSON(cfg config.Config, info *slurm.Info) clusterInfoJSON {
 	j := clusterInfoJSON{User: info.User, Host: cfg.Host, MemTracked: info.MemTracked, Accounts: []string{}, QOS: []qosJSON{}}
 	if pol := cfg.EffectivePolicy(); !pol.Empty() {
-		j.Policy = &policyJSON{Source: policySource(cfg), JobPrefix: pol.JobPrefix, Partitions: pol.Partitions,
-			MaxJobs: pol.MaxJobs, MaxCPUs: pol.MaxCPUs, MaxTotalCPUs: pol.MaxTotalCPUs, Rules: pol.Lines()}
+		j.Policy = &policyJSON{Source: cfg.PolicySource(), JobPrefix: pol.JobPrefix, Partitions: pol.Partitions,
+			MaxJobs: pol.MaxJobs, MaxCPUs: pol.MaxCPUs, MaxTotalCPUs: pol.MaxTotalCPUs,
+			MaxTotalMem: pol.MaxTotalMem.String(), MaxTotalGPUs: pol.MaxTotalGPUs, Rules: pol.Lines()}
 	}
 	usage := info.Usage()
 	seenA, seenQ := map[string]bool{}, map[string]bool{}
@@ -230,7 +222,7 @@ func printInfo(w io.Writer, cfg config.Config, info *slurm.Info) {
 		fmt.Fprintf(w, "  %s\n", line)
 	}
 	if pol := cfg.EffectivePolicy(); !pol.Empty() {
-		fmt.Fprintf(w, "Rules (%s): %s\n", policySource(cfg), strings.Join(pol.Lines(), " · "))
+		fmt.Fprintf(w, "Rules (%s): %s\n", cfg.PolicySource(), strings.Join(pol.Lines(), " · "))
 	}
 	fmt.Fprintln(w)
 	printPartitionTable(w, info)
